@@ -14,7 +14,6 @@ import {
   Pencil,
   Play,
   RotateCcw,
-  Sparkles,
   Trash2,
   Upload,
   VolumeX,
@@ -48,76 +47,6 @@ interface MusicPromptPanelProps {
   isVideoPlaying: boolean;
   onPauseVideo: () => void;
 }
-
-interface StylePreset {
-  id: string;
-  label: string;
-  bpm: number;
-  englishStyle: string;
-  vocals: string;
-  instruments: string;
-  mood: string;
-}
-
-const STYLE_PRESETS: StylePreset[] = [
-  {
-    id: "minimal-harmony-rap",
-    label: "极简重拍 · 复合和声说唱",
-    bpm: 108,
-    englishStyle:
-      "Minimalist, beat-driven Mandarin Hip-Hop / Rap with bold layered vocal harmonies, spacious rhythmic pauses, and NO instrumental intro (vocals start immediately on beat 1 at 0:00)",
-    vocals:
-      "one single solo male Mandarin rap vocalist throughout the entire track—loud, booming, resonant, ultra-clear crisp diction, dry upfront lead vocal; unhurried, deliberate half-time rap cadence (NEVER fast or rushed) with crisp 1-to-2 beat rhythmic pauses and staccato gaps between short phrases; tight multi-layered vocal harmonies (stacked unison, octave, and chordal backing harmonies from the same voice) hitting sharply on rhyming line endings and chorus hooks",
-    instruments:
-      "stripped-back minimalist percussion only—punchy dry kick, crisp snapping snare, tight handclaps, subtle sub-bass pulse, dramatic beat drops/stops on pauses; NO intro buildup, NO busy melodic synths, NO cluttered background instruments, leaving maximum headroom for the loud clear vocal and layered harmonies",
-    mood: "commanding, impactful, tight groove with crisp stop-and-go rhythmic punch and crystal-clear articulation",
-  },
-  {
-    id: "pop-rap",
-    label: "洗脑说唱 Pop-Rap",
-    bpm: 120,
-    englishStyle: "Catchy Mandarin comedic Pop-Rap / rhythmic Hip-Hop track",
-    vocals:
-      "crisp, playful conversational Mandarin rap & melodic hook vocals with expressive comedic timing and punchy ad-libs",
-    instruments:
-      "bouncy 808 bassline, snappy claps, crisp trap hi-hats, bright pluck synths, sudden record-stop pauses on punchlines",
-    mood: "witty, relatable internet humor, infectious head-nodding groove with clear vocal diction",
-  },
-  {
-    id: "funk-pop",
-    label: "搞笑魔性 Funk-Pop",
-    bpm: 128,
-    englishStyle: "Upbeat modern Mandarin Funk-Pop / Nu-Disco vocal track",
-    vocals:
-      "bright, energetic Mandarin pop vocals with cheeky theatrical delivery and catchy call-and-response chorus harmonies",
-    instruments:
-      "punchy four-on-the-floor kick, groovy slap bass, retro synth stabs, playful muted funk guitar chops, crisp brassy hits",
-    mood: "hyper-catchy, hilarious, fast-paced short-drama vibe with explosive chorus drops",
-  },
-  {
-    id: "electro-rock",
-    label: "燃向电子摇滚",
-    bpm: 135,
-    englishStyle: "High-energy Mandarin Indie Electronic Rock vocal anthem",
-    vocals:
-      "passionate, slightly gritty Mandarin rock vocals that escalate from deadpan verses into a soaring shout-along chorus",
-    instruments:
-      "crunchy rhythm electric guitar, live driving drums, pulsing analog bass synth, dramatic snare risers into huge chorus payoffs",
-    mood: "rebellious, cathartic, chaotic hustle energy with triumphant comic relief",
-  },
-  {
-    id: "dramatic-opera",
-    label: "反差戏腔 / 抒情",
-    bpm: 110,
-    englishStyle:
-      "Dramatic Mandarin Guofeng Pop-Ballad with playful Peking Opera (戏腔) vocal twists",
-    vocals:
-      "overly earnest, melodramatic Mandarin ballad vocals suddenly flipping into witty traditional opera falsetto hooks",
-    instruments:
-      "expressive guzheng & erhu flourishes blended with modern trap beats, lush cinematic strings, crisp sub bass",
-    mood: "deadpan serious-to-hilarious contrast, theatrical storytelling, memorable viral hook",
-  },
-];
 
 function formatMinuteSec(sec: number): string {
   const s = Math.max(0, Math.round(sec));
@@ -296,36 +225,6 @@ export function extractLyricsFromScript(
   };
 }
 
-export function generateFlowMusicPrompt(
-  script: EpisodeScript,
-  preset: StylePreset = STYLE_PRESETS[0],
-  bpmOverride?: number,
-): MusicPromptConfig {
-  const bpm = bpmOverride ?? preset.bpm;
-  const durationLabel = formatMinuteSec(script.durationSec);
-
-  const prompt = [
-    `Mandarin vocal song for a fast-paced vertical comedy chat short video, strictly ${bpm} BPM, ${durationLabel} duration.`,
-    `Genre & Style: ${preset.englishStyle}.`,
-    `Vocals: ${preset.vocals}.`,
-    `Instrumentation: ${preset.instruments}.`,
-    `Mood & Mix: ${preset.mood}. Modern punchy mastering with clear lead vocals upfront in the mix.`,
-  ].join("\n");
-
-  return {
-    bpm,
-    style: preset.label,
-    prompt,
-  };
-}
-
-function replaceBpmInPrompt(prompt: string, bpm: number): string {
-  if (/\b\d{2,3}\s*BPM\b/i.test(prompt)) {
-    return prompt.replace(/\b\d{2,3}\s*BPM\b/gi, `${bpm} BPM`);
-  }
-  return prompt;
-}
-
 async function copyTextToClipboard(text: string): Promise<void> {
   try {
     await navigator.clipboard.writeText(text);
@@ -488,11 +387,11 @@ export function MusicPromptPanel({
   };
 
   const currentConfig: MusicPromptConfig = useMemo(() => {
-    if (script.musicPrompt?.prompt?.trim()) {
+    if (script.musicPrompt) {
       return script.musicPrompt;
     }
-    return generateFlowMusicPrompt(script, STYLE_PRESETS[0]);
-  }, [script]);
+    return { prompt: "" };
+  }, [script.musicPrompt]);
 
   const autoLyricsData = useMemo(
     () => extractLyricsFromScript(script, 0.5),
@@ -509,8 +408,8 @@ export function MusicPromptPanel({
     [activeLyricsText],
   );
 
-  const activeBpm = currentConfig.bpm ?? 120;
-  const activeStyle = currentConfig.style ?? STYLE_PRESETS[0].label;
+  const activeBpm = currentConfig.bpm;
+  const activeStyle = currentConfig.style;
 
   const fullCombinedPrompt = useMemo(() => {
     const stylePart = currentConfig.prompt.trim();
@@ -700,23 +599,6 @@ export function MusicPromptPanel({
     await copyTextToClipboard(activeLyricsText);
     setCopiedLyrics(true);
     window.setTimeout(() => setCopiedLyrics(false), 1800);
-  };
-
-  const handleSelectPreset = (preset: StylePreset) => {
-    const generated = generateFlowMusicPrompt(script, preset, preset.bpm);
-    updateMusicPrompt({
-      ...generated,
-      ...(hasCustomLyrics ? { lyrics: activeLyricsText } : {}),
-    });
-  };
-
-  const handleSelectBpm = (bpm: number) => {
-    updateMusicPrompt({
-      ...currentConfig,
-      bpm,
-      style: activeStyle,
-      prompt: replaceBpmInPrompt(currentConfig.prompt, bpm),
-    });
   };
 
   const handleResampleLyrics = () => {
@@ -1077,15 +959,17 @@ export function MusicPromptPanel({
               <span className="text-xs font-semibold text-foreground">
                 Google Flow Music 提示词
               </span>
-              <Badge variant="secondary" className="font-mono-tabular text-[10px]">
-                {activeBpm} BPM
-              </Badge>
+              {activeBpm ? (
+                <Badge variant="secondary" className="font-mono-tabular text-[10px]">
+                  {activeBpm} BPM
+                </Badge>
+              ) : null}
               <Badge variant="muted" className="font-mono-tabular text-[10px]">
                 {formatMinuteSec(script.durationSec)}
               </Badge>
             </div>
             <p className="mt-1 text-[11px] text-muted-foreground">
-              上方微调歌曲风格，下方歌词默认按 50% 从聊天抽样并支持自由精修押韵；点击一键复制自动拼接完整提示词
+              编辑歌曲风格提示词与歌词（歌词默认按 50% 从聊天抽样并支持自由精修押韵）；点击一键复制自动拼接完整提示词
             </p>
           </div>
 
@@ -1101,57 +985,10 @@ export function MusicPromptPanel({
           </div>
         </div>
 
-        {/* Style quick options & BPM selector */}
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card/60 px-3 py-2.5">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="mr-0.5 flex items-center gap-1 text-[11px] text-muted-foreground">
-              <Sparkles className="size-3" />
-              风格:
-            </span>
-            {STYLE_PRESETS.map((preset) => {
-              const isSelected = activeStyle === preset.label;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => handleSelectPreset(preset)}
-                  className={cn(
-                    "cursor-pointer rounded-md border px-2 py-1 text-[11px] transition-colors",
-                    isSelected
-                      ? "border-foreground bg-foreground text-background font-medium"
-                      : "border-border bg-background text-foreground/80 hover:bg-muted",
-                  )}
-                >
-                  {preset.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="flex items-center gap-1">
-            <span className="text-[11px] text-muted-foreground">BPM:</span>
-            {[108, 120, 128, 135].map((bpm) => (
-              <button
-                key={bpm}
-                type="button"
-                onClick={() => handleSelectBpm(bpm)}
-                className={cn(
-                  "cursor-pointer rounded border px-1.5 py-0.5 font-mono-tabular text-[11px] transition-colors",
-                  activeBpm === bpm
-                    ? "border-foreground bg-accent font-semibold text-foreground"
-                    : "border-border bg-background text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {bpm}
-              </button>
-            ))}
-          </div>
-        </div>
-
         {/* Editable Style Prompt box */}
         <div className="flex shrink-0 flex-col gap-1.5">
           <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-            <span>风格提示词（点击上方快捷风格填入，可自由微调）</span>
+            <span>风格提示词（可自由编辑）</span>
             <span className="font-mono-tabular">
               {currentConfig.prompt.length} 字符
             </span>
@@ -1168,6 +1005,7 @@ export function MusicPromptPanel({
             }
             rows={5}
             spellCheck={false}
+            placeholder="在此填写 Google Flow Music 风格提示词（如 BPM、人声质感、配器与氛围）..."
             className="min-h-[112px] resize-none rounded-lg border border-border bg-card p-3 font-mono-tabular text-xs leading-relaxed text-foreground outline-none focus:border-ring"
           />
         </div>
