@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.remotion/
+.DS_Store
+*.log
+
+# Local personal storage (keep only built-in demo & sfx tracked)
+storage/characters/
+storage/projects/*
+!storage/projects/demo/
+storage/projects/*/episodes/*/*.mp4
+storage/projects/*/episodes/*/.render-props.json
+storage/episodes/*/*.mp4

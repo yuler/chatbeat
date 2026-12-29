@@ -1,0 +1,8 @@
+{
+  "name": "chatbeat",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "website"
+  ]
+}

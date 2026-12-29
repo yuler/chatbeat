@@ -1,0 +1,69 @@
+[tools]
+bun = "1.4.5"
+
+[tasks.setup]
+description = "Install workspace dependencies"
+run = "bun install"
+
+[tasks.dev]
+description = "Start the Chatbeat studio preview & tap-sync dev server"
+depends = ["website:dev"]
+
+[tasks.studio]
+description = "Open Remotion Studio for frame-by-frame inspection"
+depends = ["website:studio"]
+
+[tasks.render]
+description = "Render an episode to MP4 (usage: mise run render -- demo-overtime)"
+depends = ["website:render"]
+
+[tasks.build]
+description = "Build all workspaces"
+depends = ["website:build"]
+
+[tasks.typecheck]
+description = "Typecheck all workspaces"
+depends = ["shared:typecheck", "website:typecheck"]
+
+[tasks.clean]
+description = "Clean build artifacts"
+depends = ["website:clean"]
+
+# ─── Shared ──────────────────────────────────────────────────────────────────
+
+[tasks."shared:typecheck"]
+description = "Typecheck packages/shared"
+dir = "packages/shared"
+run = "bun run typecheck"
+
+# ─── Website ─────────────────────────────────────────────────────────────────
+
+[tasks."website:dev"]
+description = "Start Vite dev server (preview + tap-sync studio)"
+dir = "website"
+run = "bun run dev"
+
+[tasks."website:studio"]
+description = "Start Remotion Studio"
+dir = "website"
+run = "bun run studio"
+
+[tasks."website:render"]
+description = "Render episode MP4 via Remotion (usage: mise run website:render -- <slug> [--fps 60])"
+dir = "website"
+run = "bun run render"
+
+[tasks."website:build"]
+description = "Build website bundle"
+dir = "website"
+run = "bun run build"
+
+[tasks."website:typecheck"]
+description = "Typecheck website"
+dir = "website"
+run = "bun run typecheck"
+
+[tasks."website:clean"]
+description = "Clean website build artifacts"
+dir = "website"
+run = "rm -rf dist .remotion"
