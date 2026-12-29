@@ -16,23 +16,30 @@ export type SceneTransition =
   | "fade";
 
 export type FeaturedCameraEffectType =
-  | "shake"
   | "zoom-punch"
-  | "heartbeat"
-  | "glitch"
-  | "beat-pulse";
+  | "shake"
+  | "twist"
+  | "glitch";
 
-export type CameraEffectType = FeaturedCameraEffectType | "flash";
+export type CameraEffectType =
+  | FeaturedCameraEffectType
+  | "heartbeat"
+  | "beat-pulse"
+  | "flash";
 
 export interface CameraEffect {
   id: string;
   type: CameraEffectType;
   /** Start time in seconds */
   startTime: number;
-  /** Duration in seconds (defaults per effect type: shake 1.4s, zoom-punch 2.2s, others 3s) */
+  /** Duration in seconds (defaults: zoom-punch 2.0s, twist 1.2s, shake 0.5s, glitch 0.5s) */
   durationSec?: number;
   /** Optional strength multiplier (0.2 - 2.0, defaults to 1) */
   intensity?: number;
+  /** Optional horizontal focal point in percentage (0-100, defaults to 50) */
+  focusX?: number;
+  /** Optional vertical focal point in percentage (0-100, defaults to 48) */
+  focusY?: number;
 }
 
 export type LyricIntensity = "normal" | "chorus" | "drop";
@@ -186,6 +193,13 @@ export interface ChatScene {
   messages: ChatMessage[];
 }
 
+export interface LyricPosition {
+  /** Horizontal anchor in percentage of frame width (0-100, default 50) */
+  x: number;
+  /** Vertical anchor in percentage of frame height (0-100, default 78) */
+  y: number;
+}
+
 export interface LyricLine {
   id: string;
   startTime: number;
@@ -251,6 +265,8 @@ export interface EpisodeScript {
   scenes: ChatScene[];
   /** Timed camera/screen effects (shake, zoom-punch, heartbeat, flash, glitch, beat-pulse) */
   effects?: CameraEffect[];
+  /** Optional subtitle overlay anchor position (defaults to { x: 50, y: 78 }) */
+  lyricPosition?: LyricPosition;
   lyrics: LyricLine[];
 }
 

@@ -1,4 +1,6 @@
 import {
+  DEFAULT_EFFECT_DURATIONS,
+  DEFAULT_LYRIC_POSITION,
   FEATURED_CAMERA_EFFECTS,
   FEATURED_LYRIC_STYLES,
   FEATURED_SCENE_TRANSITIONS,
@@ -16,6 +18,7 @@ import {
   type EpisodeScript,
   type FeaturedCameraEffectType,
   type LyricAnimationStyle,
+  type LyricPosition,
   type LyricStyle,
   type Participant,
   type ResolvedSceneTransition,
@@ -142,12 +145,13 @@ function readSavedPhoneFrame(): IPhoneFrameVariant | null {
 }
 
 const EFFECT_LABELS: Record<CameraEffectType, string> = {
-  shake: "短促微震",
-  "zoom-punch": "克制推镜",
-  heartbeat: "心跳暗角",
-  flash: "短促微震",
+  "zoom-punch": "聚焦推镜",
+  shake: "短促晃动",
+  twist: "戏剧反转",
   glitch: "瞬时故障",
-  "beat-pulse": "节拍呼吸",
+  heartbeat: "聚焦推镜",
+  "beat-pulse": "短促晃动",
+  flash: "短促晃动",
 };
 
 const TRANSITION_LABELS: Record<SceneTransition, string> = {
@@ -274,6 +278,19 @@ export function EpisodeWorkspacePage() {
   const [selectedFrame, setSelectedFrame] = useState<IPhoneFrameVariant | null>(
     () => readSavedPhoneFrame(),
   );
+  const phoneViewportRef = useRef<HTMLDivElement | null>(null);
+  const [isDraggingLyric, setIsDraggingLyric] = useState(false);
+  const [lyricSnapGuides, setLyricSnapGuides] = useState<{
+    xCenter: boolean;
+    yDefault: boolean;
+  }>({ xCenter: false, yDefault: false });
+  const lyricDragRef = useRef<{
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    originX: number;
+    originY: number;
+  } | null>(null);
 
   const activeFrame: IPhoneFrameVariant =
     selectedFrame ?? (studioTheme === "light" ? "natural" : "black");
@@ -536,7 +553,13 @@ export function EpisodeWorkspacePage() {
         const next: EpisodeScript = {
           ...prev,
           effects: prev.effects.map((ef) =>
-            ef.id === effectId ? { ...ef, type: nextType } : ef,
+            ef.id === effectId
+              ? {
+                  ...ef,
+                  type: nextType,
+                  durationSec: DEFAULT_EFFECT_DURATIONS[nextType],
+                }
+              : ef,
           ),
         };
         setJsonDraft(JSON.stringify(next, null, 2));
@@ -545,6 +568,97 @@ export function EpisodeWorkspacePage() {
       setStatusText(`特效已改为：${EFFECT_LABELS[nextType]}`);
     },
     [],
+  );
+
+  const lyricPosition: LyricPosition = script?.lyricPosition ?? DEFAULT_LYRIC_POSITION;
+  const isCustomLyricPosition =
+    Math.abs(lyricPosition.x - DEFAULT_LYRIC_POSITION.x) > 0.1 ||
+    Math.abs(lyricPosition.y - DEFAULT_LYRIC_POSITION.y) > 0.1;
+
+  const updateLyricPosition = useCallback((nextPos: LyricPosition | undefined) => {
+    setScript((prev) => {
+      if (!prev) return prev;
+      const next: EpisodeScript = {
+        ...prev,
+        lyricPosition: nextPos,
+      };
+      setJsonDraft(JSON.stringify(next, null, 2));
+      return next;
+    });
+  }, []);
+
+  const handleLyricPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      lyricDragRef.current = {
+        pointerId: e.pointerId,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        originX: lyricPosition.x,
+        originY: lyricPosition.y,
+      };
+      setIsDraggingLyric(true);
+    },
+    [lyricPosition.x, lyricPosition.y],
+  );
+
+  const handleLyricPointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const drag = lyricDragRef.current;
+      const viewport = phoneViewportRef.current;
+      if (!drag || !viewport || e.pointerId !== drag.pointerId) return;
+      e.stopPropagation();
+
+      const rect = viewport.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      const dxPct = ((e.clientX - drag.startClientX) / rect.width) * 100;
+      const dyPct = ((e.clientY - drag.startClientY) / rect.height) * 100;
+
+      let nextX = Math.max(18, Math.min(82, drag.originX + dxPct));
+      let nextY = Math.max(18, Math.min(84, drag.originY + dyPct));
+
+      const snapX = Math.abs(nextX - DEFAULT_LYRIC_POSITION.x) <= 2.5;
+      const snapY = Math.abs(nextY - DEFAULT_LYRIC_POSITION.y) <= 2.0;
+      if (snapX) nextX = DEFAULT_LYRIC_POSITION.x;
+      if (snapY) nextY = DEFAULT_LYRIC_POSITION.y;
+
+      setLyricSnapGuides({ xCenter: snapX, yDefault: snapY });
+      updateLyricPosition({
+        x: Math.round(nextX * 10) / 10,
+        y: Math.round(nextY * 10) / 10,
+      });
+    },
+    [updateLyricPosition],
+  );
+
+  const handleLyricPointerEnd = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const drag = lyricDragRef.current;
+      if (!drag || e.pointerId !== drag.pointerId) return;
+      e.stopPropagation();
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      lyricDragRef.current = null;
+      setIsDraggingLyric(false);
+      setLyricSnapGuides({ xCenter: false, yDefault: false });
+      setStatusText(
+        `字幕位置已更新 (${Math.round(lyricPosition.x)}%, ${Math.round(lyricPosition.y)}%)`,
+      );
+    },
+    [lyricPosition.x, lyricPosition.y],
+  );
+
+  const handleResetLyricPosition = useCallback(
+    (e?: React.MouseEvent) => {
+      e?.stopPropagation();
+      updateLyricPosition(undefined);
+      setStatusText("字幕位置已复位到默认位置");
+    },
+    [updateLyricPosition],
   );
 
   const handleChangeLyricStyle = useCallback(
@@ -887,25 +1001,92 @@ export function EpisodeWorkspacePage() {
           </div>
 
           <IPhoneProFrame variant={activeFrame}>
-            <Player
-              ref={playerRef}
-              component={ChatBeatComposition}
-              inputProps={{
-                script: { ...script, theme: wechatTheme },
-                projectSlug,
-                characters: allCharacters,
-                charactersBaseUrl: "",
-                episodeBaseUrl: "",
-              }}
-              durationInFrames={durationInFrames}
-              fps={fps}
-              playbackRate={playbackRate}
-              compositionWidth={script.width || 1080}
-              compositionHeight={Math.round((script.width || 1080) * (19.5 / 9))}
-              controls={false}
-              clickToPlay
-              style={{ width: "100%", height: "100%" }}
-            />
+            <div ref={phoneViewportRef} className="relative h-full w-full">
+              <Player
+                ref={playerRef}
+                component={ChatBeatComposition}
+                inputProps={{
+                  script: { ...script, theme: wechatTheme },
+                  projectSlug,
+                  characters: allCharacters,
+                  charactersBaseUrl: "",
+                  episodeBaseUrl: "",
+                }}
+                durationInFrames={durationInFrames}
+                fps={fps}
+                playbackRate={playbackRate}
+                compositionWidth={script.width || 1080}
+                compositionHeight={Math.round((script.width || 1080) * (19.5 / 9))}
+                controls={false}
+                clickToPlay
+                style={{ width: "100%", height: "100%" }}
+              />
+
+              {/* Interactive drag-and-drop subtitle locator overlay */}
+              {script.lyrics.length > 0 && (
+                <>
+                  {isDraggingLyric && lyricSnapGuides.xCenter && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-y-0 left-1/2 z-20 w-px -translate-x-1/2 border-l border-dashed border-emerald-400/90"
+                    />
+                  )}
+                  {isDraggingLyric && lyricSnapGuides.yDefault && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-0 z-20 h-px -translate-y-1/2 border-t border-dashed border-emerald-400/90"
+                      style={{ top: `${DEFAULT_LYRIC_POSITION.y}%` }}
+                    />
+                  )}
+
+                  <div
+                    role="slider"
+                    tabIndex={0}
+                    aria-label="拖动定位字幕位置，双击复位"
+                    aria-valuetext={`${Math.round(lyricPosition.x)}%, ${Math.round(lyricPosition.y)}%`}
+                    onPointerDown={handleLyricPointerDown}
+                    onPointerMove={handleLyricPointerMove}
+                    onPointerUp={handleLyricPointerEnd}
+                    onPointerCancel={handleLyricPointerEnd}
+                    onClick={(e) => e.stopPropagation()}
+                    onDoubleClick={handleResetLyricPosition}
+                    style={{
+                      left: `${lyricPosition.x}%`,
+                      top: `${lyricPosition.y}%`,
+                    }}
+                    className={
+                      isDraggingLyric
+                        ? "group absolute z-30 h-[66px] w-[78%] -translate-x-1/2 -translate-y-1/2 touch-none cursor-grabbing rounded-xl border-2 border-dashed border-emerald-400 bg-emerald-500/12 shadow-sm transition-colors"
+                        : "group absolute z-30 h-[66px] w-[78%] -translate-x-1/2 -translate-y-1/2 touch-none cursor-grab rounded-xl border border-dashed border-transparent transition-colors hover:border-rose-500/80 hover:bg-rose-500/10"
+                    }
+                  >
+                    <div
+                      className={
+                        isDraggingLyric
+                          ? "pointer-events-none absolute -top-6 left-1/2 flex -translate-x-1/2 items-center gap-1 whitespace-nowrap rounded-full bg-zinc-900/90 px-2 py-0.5 font-mono-tabular text-[10px] font-medium text-white shadow-sm"
+                          : "pointer-events-none absolute -top-6 left-1/2 flex -translate-x-1/2 items-center gap-1 whitespace-nowrap rounded-full bg-zinc-900/85 px-2 py-0.5 font-mono-tabular text-[10px] font-medium text-white opacity-0 shadow-sm transition-opacity group-hover:opacity-100"
+                      }
+                    >
+                      <span>
+                        拖动定位 {Math.round(lyricPosition.x)}%, {Math.round(lyricPosition.y)}%
+                      </span>
+                    </div>
+
+                    {isCustomLyricPosition && !isDraggingLyric && (
+                      <button
+                        type="button"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={handleResetLyricPosition}
+                        title="复位到默认位置 (50%, 78%)"
+                        className="absolute -bottom-5 left-1/2 -translate-x-1/2 cursor-pointer whitespace-nowrap rounded-full bg-zinc-900/85 px-2 py-0.5 text-[10px] font-medium text-white opacity-0 shadow-sm transition-opacity hover:bg-zinc-800 group-hover:opacity-100"
+                      >
+                        复位默认
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
           </IPhoneProFrame>
 
           {/* External transport bar */}

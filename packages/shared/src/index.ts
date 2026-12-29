@@ -11,6 +11,7 @@ import type {
   FeaturedSceneTransition,
   LyricAnimationStyle,
   LyricLine,
+  LyricPosition,
   Participant,
   SceneTransition,
 } from "./schema";
@@ -30,26 +31,30 @@ export const FEATURED_LYRIC_STYLES: readonly LyricAnimationStyle[] = [
 ];
 
 export const FEATURED_CAMERA_EFFECTS: readonly FeaturedCameraEffectType[] = [
-  "shake",
   "zoom-punch",
-  "heartbeat",
+  "shake",
+  "twist",
   "glitch",
-  "beat-pulse",
 ];
 
 export function normalizeCameraEffectType(
   type: CameraEffectType,
 ): FeaturedCameraEffectType {
-  if (type === "flash") return "shake";
+  if (type === "flash" || type === "beat-pulse") return "shake";
+  if (type === "heartbeat") return "zoom-punch";
   return type;
 }
 
+export const DEFAULT_LYRIC_POSITION: LyricPosition = {
+  x: 50,
+  y: 78,
+};
+
 export const DEFAULT_EFFECT_DURATIONS: Record<FeaturedCameraEffectType, number> = {
-  shake: 0.36,
-  "zoom-punch": 1.8,
-  heartbeat: 2.4,
-  glitch: 0.38,
-  "beat-pulse": 2.4,
+  "zoom-punch": 2.0,
+  shake: 0.5,
+  twist: 1.2,
+  glitch: 0.5,
 };
 
 function hashString32(input: string): number {

@@ -27,7 +27,8 @@ Instead, invert the balance:
 - Collect the user's raw chat logs, story premise, or punchlines.
 
 ### 2. Target Structure & Duration
-- Default to **60–90 seconds (1:00–1:30)** golden short-video length (4–5 tight acts: `[Verse 1]`, `[Pre-Chorus]`, `[Chorus]`, `[Bridge]`, `[Final Chorus]`). Only extend to ~120s if the story genuinely needs 6 acts.
+- Default to **60–90 seconds (1:00–1:30)** golden short-video length (4–5 tight acts + brief outro: `[Verse 1]`, `[Pre-Chorus]`, `[Chorus]`, `[Bridge]`, `[Final Chorus]`, `[Outro]`). Only extend to ~120s if the story genuinely needs 6 acts.
+- **Always reserve a 2–4s `[Outro]`**: Never end the lyrics on a hard cut flush with the final second—leave a short musical resolution, final beat decay, or 1-line closing tag + instrumental tail so the ending feels landed rather than abruptly chopped off.
 
 ### 3. Lyrics Craft Rules
 - **Short staccato phrasing (`3+5` or `7–10` Chinese chars per line)**: Keep every line crisp and breathable so the AI vocalist NEVER rushes, slurs, or invents gibberish filler.
@@ -39,6 +40,7 @@ Instead, invert the balance:
 Always include these constraints in `script.musicPrompt.prompt` (prompt template: `Mandarin vocal song for a fast-paced vertical comedy chat short video, strictly <BPM> BPM, <M:SS> duration.` + `Genre & Style` + `Vocals` + `Instrumentation` + `Mood & Mix`):
 - **Tempo & Duration**: `strictly 108–115 BPM, <M:SS> duration.` (or preset BPM below)
 - **Zero Intro**: `NO instrumental intro — lead vocal enters immediately on beat 1 (0:00).`
+- **Smooth Outro**: `Clean 2-to-4 second outro after the final vocal line — resolve on a clear final beat/chord with natural reverb tail and smooth fade-out (NEVER abruptly hard-cut right on the last syllable).`
 - **Vocal Cadence & Timbre**: `one single solo male Mandarin rap vocalist throughout the entire track—loud, booming, resonant, ultra-clear crisp diction, dry upfront lead vocal; unhurried, deliberate half-time rap cadence (NEVER fast or rushed) with crisp 1-to-2 beat staccato pauses between short phrases; tight multi-layered vocal harmonies (stacked unison, octave, and chordal backing harmonies from the same voice) hitting sharply on rhyming line endings and chorus hooks.`
 - **Minimalist Beat**: `stripped-back minimalist percussion only—punchy dry kick, crisp snapping snare, tight handclaps, subtle sub-bass pulse, dramatic beat stops on pauses; NO intro buildup, NO busy melodic synths, NO cluttered background instruments.`
 
@@ -88,15 +90,17 @@ Default to **极简重拍 · 复合和声说唱** unless the episode calls for a
 
 ### 1. Ingest Audio
 - Locate the generated MP3 (e.g., in `~/Downloads/` or `assets/`), copy it to `storage/projects/<project>/episodes/<slug>/assets/music-v<N>-<slug>.mp3` (remove duplicates if identical MD5).
-- Measure exact duration with `ffprobe` and set `durationSec` to match (`Math.round(duration)`).
+- Measure exact duration with `ffprobe` and set `durationSec` so the ending never clips or feels rushed:
+  - If the track already includes a natural **1.5–4s** musical outro/decay tail, set `durationSec` to at least `Math.ceil(duration)` (never round down and clip the tail).
+  - If the track ends tightly right on the last vocal syllable (<1.0s tail), pad `durationSec` by **+1.5–2.0s** beyond the audio end so the final chat bubble has visual breathing room to settle instead of slamming shut.
 - Register the version in `audioVersions`, and set `audio` and `activeAudioVersionId`.
 
 ### 2. Listen & Map Real Timestamps
 - Listen to the MP3 using `read_file` with `AudioOptions` (`StartTime: 0, EndTime: 300000`).
 - Log exact timestamps (to 0.1s–0.5s precision) for:
   - Intro duration (if any) & first vocal entry
-  - Every section boundary (`[Verse 1]`, `[Pre-Chorus]`, `[Chorus]`, `[Bridge]`, `[Final Chorus]`)
-  - Every vocal line start/end and dramatic beat stops/drops
+  - Every section boundary (`[Verse 1]`, `[Pre-Chorus]`, `[Chorus]`, `[Bridge]`, `[Final Chorus]`, `[Outro]`)
+  - Every vocal line start/end, dramatic beat stops/drops, and the exact end of the final vocal syllable vs. the track's instrumental/reverb tail
 
 ### 3. Build Beat-Locked `script.json`
 - **Scenes (`scenes[]`)**: Set each scene's `startTime` to the exact section transition beat. Use the 4 polished transitions (`slide-left`, `notif-drop`, `snap-cut`, `slide-up`, or `"random"`). Avoid legacy `flip`/`zoom-in`.
@@ -105,7 +109,15 @@ Default to **极简重拍 · 复合和声说唱** unless the episode calls for a
   - Set `intensity`: `"normal"` for verses/bridges, `"chorus"` for risers/pre-chorus peaks, `"drop"` for main choruses/final drops.
   - Omit `style` (or set `"auto"`) to let the engine deterministically rotate across the 4 kinetic styles (`slam`, `double`, `pop-word`, `kinetic-slide`), or explicitly set `"double"` on rap double-rhyme / chorus punchlines (`×2` stamp + echo). Do NOT add `subtext` clutter.
   - Wrap key rhyming words or punchlines in `**...**` (e.g., `"AI短剧，连载**我来搞**"`) to trigger `LyricOverlay` color highlight.
-- **Camera Effects (`effects[]`) — Keep Restrained & Eye-Friendly**: Use effects sparingly so the phone never shakes or flashes continuously. Use brief `shake` (`durationSec: 0.35`) or `glitch` (`durationSec: 0.35`) only on major punchlines/reversals, subtle `beat-pulse` on chorus/drop spans, `zoom-punch` for dramatic focus, and `heartbeat` for tense moments. (WeChat SFX automatically ducks during `chorus`/`drop`/`beat-pulse`.)
+- **Camera Effects (`effects[]`) — Short & Punchy (4 Curated Shots)**: Never use long continuous shaking. Use the 4 curated short-duration shots sparingly on key narrative beats:
+  - `zoom-punch` (`durationSec: 2.0`, optional `focusX`/`focusY` 0–100): fast focus push-in onto a punchline bubble (~2s total).
+  - `shake` (`durationSec: 0.5`): short, punchy damped shock shake on big reveals/hits.
+  - `twist` (`durationSec: 1.2`): dramatic whip-tilt + subtle 3D perspective turn on plot twists / reversals.
+  - `glitch` (`durationSec: 0.5`): crisp RGB slice tear on breakdown / zero-balance moments.
+- **Smooth Ending / Outro Pacing (平滑收尾)**:
+  - **Closing chat bubble**: Land the final punchline message at least **1.5–2.5s before `durationSec`** so viewers have enough time to read it before the video ends.
+  - **Final lyric exit**: Hold the final `LyricLine` briefly (~0.4–0.8s) after the last word finishes, then set its `endTime` **0.5–1.5s before `durationSec`** (avoid pinning `endTime === durationSec` so the subtitle fades out cleanly instead of cutting off on the last frame).
+  - **Outro camera settle**: Let any final `zoom-punch` or `twist` resolve before the last 1.0s; avoid triggering `shake` or `glitch` right at the end.
 
 ### 4. Render & Audiovisual QA
 - Validate JSON syntax, then render:
@@ -117,3 +129,4 @@ Default to **极简重拍 · 复合和声说唱** unless the episode calls for a
   1. Scene transitions and message bubbles land cleanly on the vocal beats.
   2. `LyricOverlay` text is readable, unclipped, and synced to the vocals.
   3. Audio/SFX balance is punchy with no clipping or desync.
+  4. Ending feels smooth and resolved: the final beat/vocal decays naturally without an abrupt cut, the closing chat bubble has breathing room to read, and the final lyric exits cleanly before the last frame.

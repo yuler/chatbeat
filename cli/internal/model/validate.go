@@ -36,10 +36,11 @@ var validTransitions = map[string]bool{
 }
 
 var validEffectTypes = map[string]bool{
-	"shake":      true,
 	"zoom-punch": true,
-	"heartbeat":  true,
+	"shake":      true,
+	"twist":      true,
 	"glitch":     true,
+	"heartbeat":  true,
 	"beat-pulse": true,
 	"flash":      true,
 }

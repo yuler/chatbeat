@@ -1,9 +1,11 @@
 import React from "react";
 import { Easing, interpolate, spring } from "remotion";
-import type {
-  LyricAnimationStyle,
-  LyricLine,
-  ThemeMode,
+import {
+  DEFAULT_LYRIC_POSITION,
+  type LyricAnimationStyle,
+  type LyricLine,
+  type LyricPosition,
+  type ThemeMode,
 } from "@chatbeat/shared";
 
 interface LyricOverlayProps {
@@ -13,6 +15,7 @@ interface LyricOverlayProps {
   fps: number;
   bpm: number;
   theme: ThemeMode;
+  position?: LyricPosition;
 }
 
 interface TextSegment {
@@ -132,6 +135,7 @@ export const LyricOverlay: React.FC<LyricOverlayProps> = ({
   fps,
   bpm,
   theme,
+  position,
 }) => {
   if (!lyric || !lyric.text.trim()) return null;
 
@@ -404,18 +408,21 @@ export const LyricOverlay: React.FC<LyricOverlayProps> = ({
     );
   }
 
-  // Mid-lower floating anchor (~62% down from top), zero background scrim, zero top/bottom clutter
+  // Positionable floating subtitle anchor (defaults to lower chat area { x: 50, y: 78 })
+  const posX = Math.max(15, Math.min(85, position?.x ?? DEFAULT_LYRIC_POSITION.x));
+  const posY = Math.max(16, Math.min(86, position?.y ?? DEFAULT_LYRIC_POSITION.y));
+  const maxBoxWidthPct = Math.max(40, Math.min(92, Math.min(posX, 100 - posX) * 2 - 4));
+
   return (
     <div
       style={{
         position: "absolute",
-        left: 0,
-        right: 0,
-        top: isHighEnergy ? "61%" : "63%",
-        transform: "translateY(-50%)",
+        left: `${posX}%`,
+        top: `${posY}%`,
+        transform: "translate(-50%, -50%)",
+        width: `${maxBoxWidthPct}%`,
         zIndex: 18,
         pointerEvents: "none",
-        padding: "0 52px",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",

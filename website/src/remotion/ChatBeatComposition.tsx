@@ -165,7 +165,7 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
     ? (resolvedLyricStyles[activeLyric.id] ?? "slam")
     : "slam";
   const bpm = script.musicPrompt?.bpm ?? 120;
-  const fx = evaluateCameraEffects(activeEffects, frame, bpm);
+  const fx = evaluateCameraEffects(activeEffects, frame);
 
   const audioSrc = script.audio
     ? script.audio.startsWith("http")
@@ -408,6 +408,7 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
     Math.abs(fx.ty) > 0.01 ||
     Math.abs(fx.scale - 1) > 0.0005 ||
     Math.abs(fx.rotateDeg) > 0.01 ||
+    Math.abs(fx.rotateYDeg) > 0.01 ||
     Math.abs(fx.skewXDeg) > 0.01;
 
   const filterParts: string[] = [];
@@ -506,9 +507,9 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
           display: "flex",
           flexDirection: "column",
           backgroundColor: palette.bg,
-          transformOrigin: "center center",
+          transformOrigin: `${fx.originX.toFixed(1)}% ${fx.originY.toFixed(1)}%`,
           transform: hasCameraTransform
-            ? `translate(${fx.tx.toFixed(2)}px, ${fx.ty.toFixed(2)}px) scale(${fx.scale.toFixed(4)}) rotate(${fx.rotateDeg.toFixed(2)}deg) skewX(${fx.skewXDeg.toFixed(2)}deg)`
+            ? `${Math.abs(fx.rotateYDeg) > 0.01 ? `perspective(1400px) rotateY(${fx.rotateYDeg.toFixed(2)}deg) ` : ""}translate(${fx.tx.toFixed(2)}px, ${fx.ty.toFixed(2)}px) scale(${fx.scale.toFixed(4)}) rotate(${fx.rotateDeg.toFixed(2)}deg) skewX(${fx.skewXDeg.toFixed(2)}deg)`
             : undefined,
           filter: cameraFilter,
         }}
@@ -706,19 +707,7 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
         />
       )}
 
-      {/* 3. Heartbeat soft crimson vignette */}
-      {fx.heartbeatVignetteOpacity > 0.01 && (
-        <div
-          style={{
-            position: "absolute",
-            inset: 0,
-            pointerEvents: "none",
-            background: `radial-gradient(ellipse at 50% 48%, transparent 50%, rgba(185, 16, 44, ${(fx.heartbeatVignetteOpacity * 0.45).toFixed(3)}) 82%, rgba(110, 6, 24, ${fx.heartbeatVignetteOpacity.toFixed(3)}) 100%)`,
-          }}
-        />
-      )}
-
-      {/* 4. Brief glitch scanlines */}
+      {/* 3. Brief glitch scanlines */}
       {fx.glitchStrength > 0.05 && (
         <div
           style={{
@@ -730,19 +719,7 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
         />
       )}
 
-      {/* 5. Beat-pulse gentle ambient rim glow */}
-      {fx.beatGlowOpacity > 0.01 && (
-        <div
-          style={{
-            position: "absolute",
-            inset: 0,
-            pointerEvents: "none",
-            background: `radial-gradient(ellipse at 50% 50%, transparent 62%, rgba(7, 193, 96, ${(fx.beatGlowOpacity * 0.42).toFixed(3)}) 90%, rgba(16, 224, 152, ${fx.beatGlowOpacity.toFixed(3)}) 100%)`,
-          }}
-        />
-      )}
-
-      {/* 6. Floating kinetic lyric overlay (mid-lower, stroke + hard shadow, no background scrim) */}
+      {/* 4. Floating kinetic lyric overlay (mid-lower, stroke + hard shadow, no background scrim) */}
       <LyricOverlay
         lyric={activeLyric}
         style={activeLyricStyle}
@@ -750,6 +727,7 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
         fps={fps}
         bpm={bpm}
         theme={script.theme}
+        position={script.lyricPosition}
       />
     </AbsoluteFill>
   );

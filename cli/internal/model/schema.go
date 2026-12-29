@@ -115,6 +115,14 @@ type CameraEffect struct {
 	StartTime   float64  `json:"startTime"`
 	DurationSec *float64 `json:"durationSec,omitempty"`
 	Intensity   *float64 `json:"intensity,omitempty"`
+	FocusX      *float64 `json:"focusX,omitempty"`
+	FocusY      *float64 `json:"focusY,omitempty"`
+}
+
+// LyricPosition stores the subtitle overlay anchor in percentage (0-100).
+type LyricPosition struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
 }
 
 // LyricLine represents a synchronized lyric subtitle line.
@@ -167,6 +175,7 @@ type EpisodeScript struct {
 	Participants         map[string]Participant `json:"participants"`
 	Scenes               []ChatScene            `json:"scenes"`
 	Effects              []CameraEffect         `json:"effects,omitempty"`
+	LyricPosition        *LyricPosition         `json:"lyricPosition,omitempty"`
 	Lyrics               []LyricLine            `json:"lyrics"`
 }
 
