@@ -1,0 +1,204 @@
+package cli
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/spf13/cobra"
+
+	"chatbeat/cli/internal/store"
+)
+
+const (
+	ExitOK              = 0
+	ExitGeneralError    = 1
+	ExitConfirmRequired = 3
+)
+
+// ExitError carries a specific process exit code and optional structured payload.
+type ExitError struct {
+	Code    int
+	Message string
+	Payload any
+}
+
+func (e *ExitError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
+	return fmt.Sprintf("exit code %d", e.Code)
+}
+
+// RenderRunner executes an episode render (injectable for tests).
+type RenderRunner func(repoRoot, episodeRef string, fps int, stdout, stderr io.Writer) error
+
+// App encapsulates CLI IO, global flags, and dependencies.
+type App struct {
+	Stdin        io.Reader
+	Stdout       io.Writer
+	Stderr       io.Writer
+	IsTTY        bool
+	ForceJSON    bool
+	Yes          bool
+	RootDir      string
+	StorageDir   string
+	RenderRunner RenderRunner
+}
+
+// NewDefaultApp constructs an App wired to standard OS streams.
+func NewDefaultApp() *App {
+	isTTY := false
+	if fi, err := os.Stdout.Stat(); err == nil {
+		isTTY = (fi.Mode() & os.ModeCharDevice) != 0
+	}
+	return &App{
+		Stdin:        os.Stdin,
+		Stdout:       os.Stdout,
+		Stderr:       os.Stderr,
+		IsTTY:        isTTY,
+		RenderRunner: defaultRenderRunner,
+	}
+}
+
+func defaultRenderRunner(repoRoot, episodeRef string, fps int, stdout, stderr io.Writer) error {
+	websiteDir := filepath.Join(repoRoot, "website")
+	if _, err := os.Stat(websiteDir); err != nil {
+		return fmt.Errorf("website directory not found at %s: %w", websiteDir, err)
+	}
+	args := []string{"run", "render", "--", episodeRef}
+	if fps > 0 {
+		args = append(args, "--fps", strconv.Itoa(fps))
+	}
+	cmd := exec.Command("bun", args...)
+	cmd.Dir = websiteDir
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	return cmd.Run()
+}
+
+func (a *App) useJSON() bool {
+	return a.ForceJSON || !a.IsTTY
+}
+
+func (a *App) store() (*store.Store, error) {
+	return store.Discover(a.RootDir, a.StorageDir, "")
+}
+
+func (a *App) writeJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
+	return enc.Encode(v)
+}
+
+// Output writes JSON when in non-TTY or --json mode, or calls humanFn otherwise.
+func (a *App) Output(payload any, humanFn func(w io.Writer)) error {
+	if a.useJSON() {
+		return a.writeJSON(a.Stdout, payload)
+	}
+	humanFn(a.Stdout)
+	return nil
+}
+
+// Confirm guards destructive or overwrite operations.
+func (a *App) Confirm(action, target, summary string) error {
+	if a.Yes {
+		return nil
+	}
+	if !a.IsTTY {
+		return &ExitError{
+			Code:    ExitConfirmRequired,
+			Message: fmt.Sprintf("CONFIRMATION_REQUIRED: %s (%s) — %s", action, target, summary),
+			Payload: map[string]any{
+				"error":   "CONFIRMATION_REQUIRED",
+				"action":  action,
+				"target":  target,
+				"summary": summary,
+				"hint":    "Re-run with --yes (-y) after confirming.",
+			},
+		}
+	}
+
+	fmt.Fprintf(a.Stderr, "Confirm %s on %s: %s\nProceed? [y/N]: ", action, target, summary)
+	reader := bufio.NewReader(a.Stdin)
+	line, err := reader.ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	ans := strings.ToLower(strings.TrimSpace(line))
+	if ans != "y" && ans != "yes" {
+		return fmt.Errorf("aborted by user")
+	}
+	return nil
+}
+
+func newTabWriter(w io.Writer) *tabwriter.Writer {
+	return tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+}
+
+// NewRootCmd builds the Cobra command tree for chatbeat.
+func NewRootCmd(a *App) *cobra.Command {
+	root := &cobra.Command{
+		Use:           "chatbeat",
+		Short:         "Chatbeat CLI for managing projects, characters, episodes, scripts, audio, and renders",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+	}
+
+	root.SetOut(a.Stdout)
+	root.SetErr(a.Stderr)
+	root.SetIn(a.Stdin)
+
+	root.PersistentFlags().BoolVar(&a.ForceJSON, "json", false, "Output structured JSON (auto-enabled when stdout is not a TTY)")
+	root.PersistentFlags().BoolVarP(&a.Yes, "yes", "y", false, "Confirm destructive or overwrite operations")
+	root.PersistentFlags().StringVar(&a.RootDir, "root", "", "Chatbeat repository root directory (overrides CHATBEAT_ROOT)")
+	root.PersistentFlags().StringVar(&a.StorageDir, "storage-dir", "", "Chatbeat storage directory (overrides CHATBEAT_STORAGE_DIR)")
+
+	root.AddCommand(
+		newProjectCmd(a),
+		newCharacterCmd(a),
+		newEpisodeCmd(a),
+	)
+
+	return root
+}
+
+// Execute runs the CLI with the provided arguments and returns the exit code.
+func (a *App) Execute(args []string) int {
+	root := NewRootCmd(a)
+	root.SetArgs(args)
+
+	if err := root.Execute(); err != nil {
+		var exitErr *ExitError
+		if errors.As(err, &exitErr) {
+			if a.useJSON() {
+				if exitErr.Payload != nil {
+					_ = a.writeJSON(a.Stdout, exitErr.Payload)
+				} else {
+					_ = a.writeJSON(a.Stdout, map[string]any{"error": exitErr.Error()})
+				}
+			} else {
+				fmt.Fprintln(a.Stderr, exitErr.Error())
+			}
+			return exitErr.Code
+		}
+
+		if a.useJSON() {
+			_ = a.writeJSON(a.Stdout, map[string]any{"error": err.Error()})
+		} else {
+			fmt.Fprintln(a.Stderr, "Error:", err.Error())
+		}
+		return ExitGeneralError
+	}
+
+	return ExitOK
+}

@@ -1,0 +1,140 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func runCLI(t *testing.T, rootDir string, stdin string, isTTY bool, renderFn RenderRunner, args ...string) (int, string, string) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	app := &App{
+		Stdin:        strings.NewReader(stdin),
+		Stdout:       &stdout,
+		Stderr:       &stderr,
+		IsTTY:        isTTY,
+		RenderRunner: renderFn,
+	}
+	fullArgs := append([]string{"--root", rootDir}, args...)
+	code := app.Execute(fullArgs)
+	return code, stdout.String(), stderr.String()
+}
+
+func TestCLI_EndToEndAndConfirmationGuard(t *testing.T) {
+	root := t.TempDir()
+
+	// 1. Create project (non-TTY auto JSON)
+	code, out, _ := runCLI(t, root, "", false, nil, "project", "create", "--name", "职场反杀", "--slug", "office")
+	if code != ExitOK {
+		t.Fatalf("project create failed (%d): %s", code, out)
+	}
+	var createProjResp map[string]any
+	if err := json.Unmarshal([]byte(out), &createProjResp); err != nil {
+		t.Fatalf("expected JSON output in non-TTY mode, got: %s", out)
+	}
+	if createProjResp["ok"] != true {
+		t.Fatalf("expected ok=true, got %+v", createProjResp)
+	}
+
+	// 2. Create character and episode
+	code, out, _ = runCLI(t, root, "", false, nil, "character", "create", "--nickname", "老板", "--id", "boss", "--project", "office")
+	if code != ExitOK {
+		t.Fatalf("character create failed (%d): %s", code, out)
+	}
+	code, out, _ = runCLI(t, root, "", false, nil, "episode", "create", "office", "--title", "第1集", "--slug", "ep-1")
+	if code != ExitOK {
+		t.Fatalf("episode create failed (%d): %s", code, out)
+	}
+
+	// 3. Validate existing episode script
+	code, out, _ = runCLI(t, root, "", false, nil, "episode", "script", "validate", "office/ep-1")
+	if code != ExitOK {
+		t.Fatalf("script validate failed (%d): %s", code, out)
+	}
+
+	// 4. script set rejects invalid script BEFORE confirmation
+	invalidScript := `{"slug":"ep-1","title":"","theme":"bad","fps":0,"width":0,"height":0,"durationSec":0,"participants":{},"scenes":[],"lyrics":[]}`
+	code, out, _ = runCLI(t, root, invalidScript, false, nil, "episode", "script", "set", "office/ep-1", "-f", "-")
+	if code != ExitGeneralError {
+		t.Fatalf("expected exit code 1 for invalid script, got %d: %s", code, out)
+	}
+	if !strings.Contains(out, "VALIDATION_FAILED") {
+		t.Fatalf("expected VALIDATION_FAILED in output, got: %s", out)
+	}
+
+	// 5. script set with valid script requires --yes in non-TTY (exit code 3)
+	code, scriptJSON, _ := runCLI(t, root, "", false, nil, "episode", "script", "get", "office/ep-1")
+	if code != ExitOK {
+		t.Fatalf("script get failed (%d): %s", code, scriptJSON)
+	}
+	code, out, _ = runCLI(t, root, scriptJSON, false, nil, "episode", "script", "set", "office/ep-1", "-f", "-")
+	if code != ExitConfirmRequired {
+		t.Fatalf("expected exit code 3 (CONFIRMATION_REQUIRED), got %d: %s", code, out)
+	}
+	if !strings.Contains(out, "CONFIRMATION_REQUIRED") {
+		t.Fatalf("expected CONFIRMATION_REQUIRED payload, got: %s", out)
+	}
+
+	// 6. script set succeeds with --yes
+	code, out, _ = runCLI(t, root, scriptJSON, false, nil, "episode", "script", "set", "office/ep-1", "-f", "-", "--yes")
+	if code != ExitOK {
+		t.Fatalf("script set --yes failed (%d): %s", code, out)
+	}
+
+	// 7. episode render invokes injected runner
+	var renderedRef string
+	var renderedFPS int
+	mockRender := func(repoRoot, episodeRef string, fps int, stdout, stderr io.Writer) error {
+		renderedRef = episodeRef
+		renderedFPS = fps
+		return nil
+	}
+	code, out, _ = runCLI(t, root, "", false, mockRender, "episode", "render", "ep-1", "--fps", "60")
+	if code != ExitOK {
+		t.Fatalf("episode render failed (%d): %s", code, out)
+	}
+	if renderedRef != "office/ep-1" || renderedFPS != 60 {
+		t.Fatalf("unexpected render call: ref=%s fps=%d", renderedRef, renderedFPS)
+	}
+
+	// 8. episode audio add + delete guard
+	audioFile := filepath.Join(t.TempDir(), "bgm.mp3")
+	if err := os.WriteFile(audioFile, []byte("mp3data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, _ = runCLI(t, root, "", false, nil, "episode", "audio", "add", "office/ep-1", audioFile, "--activate")
+	if code != ExitOK {
+		t.Fatalf("audio add failed (%d): %s", code, out)
+	}
+	var addAudioResp struct {
+		AudioVersion struct {
+			ID string `json:"id"`
+		} `json:"audioVersion"`
+	}
+	if err := json.Unmarshal([]byte(out), &addAudioResp); err != nil {
+		t.Fatalf("parse audio add output: %v", err)
+	}
+	code, _, _ = runCLI(t, root, "", false, nil, "episode", "audio", "delete", "office/ep-1", addAudioResp.AudioVersion.ID)
+	if code != ExitConfirmRequired {
+		t.Fatalf("expected exit 3 for audio delete without --yes, got %d", code)
+	}
+	code, out, _ = runCLI(t, root, "", false, nil, "episode", "audio", "delete", "office/ep-1", addAudioResp.AudioVersion.ID, "--yes")
+	if code != ExitOK {
+		t.Fatalf("audio delete --yes failed (%d): %s", code, out)
+	}
+
+	// 9. project delete guard (exit 3 without --yes, exit 0 with --yes)
+	code, _, _ = runCLI(t, root, "", false, nil, "project", "delete", "office")
+	if code != ExitConfirmRequired {
+		t.Fatalf("expected exit 3 for project delete without --yes, got %d", code)
+	}
+	code, out, _ = runCLI(t, root, "", false, nil, "project", "delete", "office", "-y")
+	if code != ExitOK {
+		t.Fatalf("project delete -y failed (%d): %s", code, out)
+	}
+}

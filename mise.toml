@@ -1,5 +1,6 @@
 [tools]
 bun = "1.4.5"
+go = "1.27.4"
 
 [tasks.setup]
 description = "Install workspace dependencies"
@@ -17,9 +18,13 @@ depends = ["website:studio"]
 description = "Render an episode to MP4 (usage: mise run render -- demo-overtime)"
 depends = ["website:render"]
 
+[tasks.test]
+description = "Run all tests"
+depends = ["cli:test"]
+
 [tasks.build]
 description = "Build all workspaces"
-depends = ["website:build"]
+depends = ["website:build", "cli:build"]
 
 [tasks.typecheck]
 description = "Typecheck all workspaces"
@@ -27,7 +32,7 @@ depends = ["shared:typecheck", "website:typecheck"]
 
 [tasks.clean]
 description = "Clean build artifacts"
-depends = ["website:clean"]
+depends = ["website:clean", "cli:clean"]
 
 # ─── Shared ──────────────────────────────────────────────────────────────────
 
@@ -67,3 +72,25 @@ run = "bun run typecheck"
 description = "Clean website build artifacts"
 dir = "website"
 run = "rm -rf dist .remotion"
+
+# ─── CLI (Go) ────────────────────────────────────────────────────────────────
+
+[tasks."cli:dev"]
+description = "Run Go CLI directly via go run (usage: mise run cli:dev -- project list)"
+dir = "cli"
+run = "go run ./cmd/chatbeat"
+
+[tasks."cli:build"]
+description = "Build standalone chatbeat Go CLI binary to cli/dist/chatbeat"
+dir = "cli"
+run = "mkdir -p dist && go build -o dist/chatbeat ./cmd/chatbeat"
+
+[tasks."cli:test"]
+description = "Run Go CLI tests"
+dir = "cli"
+run = "go test -v ./..."
+
+[tasks."cli:clean"]
+description = "Clean Go CLI build artifacts"
+dir = "cli"
+run = "rm -rf dist"
