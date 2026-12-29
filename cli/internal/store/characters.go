@@ -353,14 +353,14 @@ func (s *Store) UpdateCharacter(id string, in UpdateCharacterInput) (*model.Char
 }
 
 func (s *Store) removeGlobalCharacterAvatarFiles(characterID string) {
-	entries, err := os.ReadDir(s.CharacterAvatarsDir())
+	entries, err := os.ReadDir(s.AvatarsDir())
 	if err != nil {
 		return
 	}
 	prefix := characterID + "."
 	for _, entry := range entries {
 		if strings.HasPrefix(entry.Name(), prefix) {
-			_ = os.Remove(filepath.Join(s.CharacterAvatarsDir(), entry.Name()))
+			_ = os.Remove(filepath.Join(s.AvatarsDir(), entry.Name()))
 		}
 	}
 }
@@ -413,13 +413,13 @@ func (s *Store) SetCharacterAvatarBytes(id, ext string, data []byte) (*model.Cha
 		return nil, fmt.Errorf("unsupported avatar format %q: %w", ext, ErrInvalid)
 	}
 
-	if err := os.MkdirAll(s.CharacterAvatarsDir(), 0o755); err != nil {
+	if err := os.MkdirAll(s.AvatarsDir(), 0o755); err != nil {
 		return nil, err
 	}
 	s.removeGlobalCharacterAvatarFiles(id)
 
 	filename := fmt.Sprintf("%s.%s", id, normExt)
-	dst := filepath.Join(s.CharacterAvatarsDir(), filename)
+	dst := filepath.Join(s.AvatarsDir(), filename)
 	if err := os.WriteFile(dst, data, 0o644); err != nil {
 		return nil, err
 	}
@@ -457,7 +457,7 @@ func (s *Store) DeleteCharacter(id string) (*DeleteCharacterResult, error) {
 
 	var globalAvatarAbs string
 	if target.Avatar != "" {
-		candidate := filepath.Join(s.CharactersDir(), target.Avatar)
+		candidate := filepath.Join(s.StorageDir, filepath.FromSlash(target.Avatar))
 		if fileExists(candidate) {
 			globalAvatarAbs = candidate
 		}
@@ -535,7 +535,6 @@ func (s *Store) DeleteCharacter(id string) (*DeleteCharacterResult, error) {
 		}
 
 		modified := false
-		epDir := s.EpisodeDir(ep.projectSlug, ep.episodeSlug)
 		for key, p := range participants {
 			if p.CharacterID != target.ID {
 				continue
@@ -566,9 +565,9 @@ func (s *Store) DeleteCharacter(id string) (*DeleteCharacterResult, error) {
 				if ext == "" {
 					ext = ".png"
 				}
-				destName := fmt.Sprintf("avatar-%s%s", target.ID, ext)
-				if copyFile(globalAvatarAbs, filepath.Join(epDir, "assets", destName)) == nil {
-					p.Avatar = "assets/" + destName
+				destName := fmt.Sprintf("%s%s%s", episodeAssetPrefix(ep.projectSlug, ep.episodeSlug), target.ID, ext)
+				if copyFile(globalAvatarAbs, filepath.Join(s.AvatarsDir(), destName)) == nil {
+					p.Avatar = "avatars/" + destName
 				}
 			}
 			participants[key] = p

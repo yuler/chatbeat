@@ -647,7 +647,7 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request) {
 	// GET /api/projects/:projectSlug/episodes/:episodeSlug/video
 	if m := reEpisodeVideo.FindStringSubmatch(urlPath); m != nil && method == http.MethodGet {
 		projectSlug, episodeSlug := m[1], m[2]
-		outPath := filepath.Join(s.store.EpisodeDir(projectSlug, episodeSlug), "out.mp4")
+		outPath := s.store.RenderOutputPath(projectSlug, episodeSlug)
 		if _, err := os.Stat(outPath); err != nil {
 			writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "尚未导出视频文件"})
 			return

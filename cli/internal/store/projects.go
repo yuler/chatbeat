@@ -4,8 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"chatbeat/cli/internal/model"
@@ -141,7 +139,7 @@ func (s *Store) listEpisodesForProject(projectSlug string) ([]model.EpisodeSumma
 		} else {
 			sum.Theme = model.ThemeLight
 		}
-		sum.HasVideo = fileExists(filepath.Join(s.EpisodeDir(projectSlug, sum.Slug), "out.mp4"))
+		sum.HasVideo = fileExists(s.RenderOutputPath(projectSlug, sum.Slug))
 		episodes = append(episodes, sum)
 	}
 	return episodes, rows.Err()
@@ -237,7 +235,6 @@ func (s *Store) CreateProject(in CreateProjectInput) (*model.ProjectWithEpisodes
 		return nil, err
 	}
 
-	_ = os.MkdirAll(s.EpisodesDir(projectSlug), 0o755)
 	return s.GetProject(projectSlug)
 }
 
@@ -284,8 +281,9 @@ func (s *Store) UpdateProject(projectSlug string, in UpdateProjectInput) (*model
 	return s.GetProject(projectSlug)
 }
 
-// DeleteProject removes the project from SQLite (cascading episodes & links) and removes its media directory.
+// DeleteProject removes the project from SQLite (cascading episodes & links) and cleans up its media files.
 func (s *Store) DeleteProject(projectSlug string) error {
+	episodes, _ := s.listEpisodesForProject(projectSlug)
 	res, err := s.db.Exec(`DELETE FROM projects WHERE slug = ?`, projectSlug)
 	if err != nil {
 		return err
@@ -294,7 +292,9 @@ func (s *Store) DeleteProject(projectSlug string) error {
 	if affected == 0 {
 		return fmt.Errorf("project %q: %w", projectSlug, ErrNotFound)
 	}
-	_ = os.RemoveAll(s.ProjectDir(projectSlug))
+	for _, ep := range episodes {
+		s.cleanupEpisodeMedia(projectSlug, ep.Slug)
+	}
 	return nil
 }
 

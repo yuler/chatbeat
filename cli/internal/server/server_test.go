@@ -115,7 +115,7 @@ func TestHTTPAPI_CRUDAndScriptFlow(t *testing.T) {
 	}
 
 	// 8. Static storage asset serving (avatar)
-	resp, err = http.Get(ts.URL + "/characters/avatars/alice.png")
+	resp, err = http.Get(ts.URL + "/avatars/alice.png")
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("static avatar serving failed: %v, status=%d", err, resp.StatusCode)
 	}

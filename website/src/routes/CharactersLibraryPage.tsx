@@ -132,7 +132,7 @@ export function CharactersLibraryPage() {
             <p className="mt-0.5 text-xs text-muted-foreground">
               角色统一保存在{" "}
               <code className="rounded bg-muted px-1 py-0.5 font-mono-tabular text-[11px]">
-                storage/characters/characters.json
+                storage/chatbeat.db &amp; storage/avatars/
               </code>
               ，可在任意项目的「项目角色」页勾选关联并同步更新。
             </p>

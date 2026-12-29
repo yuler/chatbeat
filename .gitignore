@@ -3,10 +3,5 @@ dist/
 .remotion/
 .DS_Store
 *.log
-storage/chatbeat.db
-storage/chatbeat.db-wal
-storage/chatbeat.db-shm
-storage/episodes/*/out.mp4
-storage/episodes/*/*.mp4
-storage/projects/*/episodes/*/out.mp4
-storage/projects/*/episodes/*/*.mp4
+storage/*
+!storage/sfx/

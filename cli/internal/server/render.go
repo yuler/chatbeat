@@ -103,12 +103,11 @@ func RenderEpisodeSync(st *store.Store, ref *store.EpisodeRef, fpsOverride int, 
 		return fmt.Errorf("website directory not found at %s: %w", websiteDir, err)
 	}
 
-	epDir := st.EpisodeDir(ref.ProjectSlug, ref.EpisodeSlug)
-	if err := os.MkdirAll(epDir, 0o755); err != nil {
+	if err := os.MkdirAll(st.RendersDir(), 0o755); err != nil {
 		return err
 	}
-	outPath := filepath.Join(epDir, "out.mp4")
-	propsPath := filepath.Join(epDir, fmt.Sprintf(".render-props-%s.json", uuid.NewString()))
+	outPath := st.RenderOutputPath(ref.ProjectSlug, ref.EpisodeSlug)
+	propsPath := filepath.Join(os.TempDir(), fmt.Sprintf("chatbeat-render-props-%s.json", uuid.NewString()))
 
 	script, err := WriteRenderProps(st, ref.ProjectSlug, ref.EpisodeSlug, fpsOverride, propsPath)
 	if err != nil {
@@ -236,14 +235,13 @@ func (m *RenderManager) Start(st *store.Store, projectSlug, episodeSlug string) 
 		return RenderJobView{}, fmt.Errorf("website directory not found at %s: %w", websiteDir, err)
 	}
 
-	epDir := st.EpisodeDir(projectSlug, episodeSlug)
-	if err := os.MkdirAll(epDir, 0o755); err != nil {
+	if err := os.MkdirAll(st.RendersDir(), 0o755); err != nil {
 		return RenderJobView{}, err
 	}
 
 	jobID := uuid.NewString()
-	outPath := filepath.Join(epDir, "out.mp4")
-	propsPath := filepath.Join(epDir, fmt.Sprintf(".render-props-%s.json", jobID))
+	outPath := st.RenderOutputPath(projectSlug, episodeSlug)
+	propsPath := filepath.Join(os.TempDir(), fmt.Sprintf("chatbeat-render-props-%s.json", jobID))
 
 	if _, err := WriteRenderProps(st, projectSlug, episodeSlug, 0, propsPath); err != nil {
 		return RenderJobView{}, err
@@ -282,7 +280,7 @@ func (m *RenderManager) Start(st *store.Store, projectSlug, episodeSlug string) 
 			Stage:              "preparing",
 			Progress:           3,
 			Message:            "正在初始化 Remotion 渲染器...",
-			OutputRelativePath: fmt.Sprintf("storage/projects/%s/episodes/%s/out.mp4", projectSlug, episodeSlug),
+			OutputRelativePath: st.RenderOutputRelPath(projectSlug, episodeSlug),
 		},
 		cmd:       cmd,
 		propsPath: propsPath,

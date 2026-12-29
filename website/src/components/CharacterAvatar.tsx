@@ -37,7 +37,7 @@ export function resolveCharacterAvatarUrl(
   const cacheBust = character.updatedAt
     ? `?v=${encodeURIComponent(character.updatedAt)}`
     : "";
-  return `/characters/${raw}${cacheBust}`;
+  return `/${raw}${cacheBust}`;
 }
 
 export function CharacterAvatar({

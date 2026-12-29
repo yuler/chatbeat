@@ -123,11 +123,11 @@ func TestProjectCharacterEpisodeLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	bossP := updatedScript.Participants["boss"]
-	if bossP.CharacterID != "" || bossP.Avatar != "assets/avatar-boss.png" {
-		t.Fatalf("expected detached participant with copied avatar, got %+v", bossP)
+	if bossP.CharacterID != "" || bossP.Avatar != "avatars/proj-a__ep-1__boss.png" {
+		t.Fatalf("expected detached participant with copied flat avatar, got %+v", bossP)
 	}
-	if !fileExists(filepath.Join(st.EpisodeDir("proj-a", "ep-1"), "assets", "avatar-boss.png")) {
-		t.Fatal("expected copied episode avatar file to exist")
+	if !fileExists(filepath.Join(st.AvatarsDir(), "proj-a__ep-1__boss.png")) {
+		t.Fatal("expected copied episode avatar file to exist in storage/avatars/")
 	}
 }
 
@@ -178,7 +178,7 @@ func TestAudioVersionsLifecycle(t *testing.T) {
 	if _, err := st.DeleteAudio("p/e1", av.ID); err != nil {
 		t.Fatalf("DeleteAudio: %v", err)
 	}
-	if fileExists(filepath.Join(st.EpisodeDir("p", "e1"), av.Src)) {
+	if fileExists(filepath.Join(st.StorageDir, filepath.FromSlash(av.Src))) {
 		t.Fatal("expected audio file to be deleted")
 	}
 }

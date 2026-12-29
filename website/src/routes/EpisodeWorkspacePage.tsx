@@ -405,15 +405,12 @@ export function EpisodeWorkspacePage() {
   const resolvedParticipants = useMemo(
     () =>
       script
-        ? resolveParticipants(script.participants, allCharacters, "/characters")
+        ? resolveParticipants(script.participants, allCharacters, "")
         : {},
     [script, allCharacters],
   );
 
-  const episodeBaseUrl =
-    projectSlug && episodeSlug
-      ? `/projects/${projectSlug}/episodes/${episodeSlug}`
-      : "";
+  const episodeBaseUrl = "";
 
   const fps = script?.fps || 30;
   const currentTimeSec = currentFrame / fps;
@@ -855,8 +852,8 @@ export function EpisodeWorkspacePage() {
                 script: { ...script, theme: wechatTheme },
                 projectSlug,
                 characters: allCharacters,
-                charactersBaseUrl: "/characters",
-                episodeBaseUrl: `/projects/${projectSlug}/episodes/${episodeSlug}`,
+                charactersBaseUrl: "",
+                episodeBaseUrl: "",
               }}
               durationInFrames={durationInFrames}
               fps={fps}

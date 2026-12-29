@@ -185,7 +185,7 @@ export function EpisodeCharactersPanel({
                             ? resolved.avatar.startsWith("http") ||
                               resolved.avatar.startsWith("/")
                               ? resolved.avatar
-                              : `/projects/${projectSlug}/episodes/${script.slug}/${resolved.avatar}`
+                              : `/${resolved.avatar}`
                             : null
                       }
                       fallbackName={resolved.name}

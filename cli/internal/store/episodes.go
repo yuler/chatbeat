@@ -29,7 +29,6 @@ const maxAudioBytes = 100 * 1024 * 1024
 type EpisodeRef struct {
 	ProjectSlug string `json:"projectSlug"`
 	EpisodeSlug string `json:"episodeSlug"`
-	EpisodeDir  string `json:"episodeDir"`
 }
 
 func (r EpisodeRef) String() string {
@@ -94,7 +93,6 @@ func (s *Store) ResolveEpisode(target string) (*EpisodeRef, error) {
 		return &EpisodeRef{
 			ProjectSlug: projectSlug,
 			EpisodeSlug: episodeSlug,
-			EpisodeDir:  s.EpisodeDir(projectSlug, episodeSlug),
 		}, nil
 	}
 
@@ -118,7 +116,6 @@ func (s *Store) ResolveEpisode(target string) (*EpisodeRef, error) {
 		matches = append(matches, EpisodeRef{
 			ProjectSlug: pslug,
 			EpisodeSlug: eslug,
-			EpisodeDir:  s.EpisodeDir(pslug, eslug),
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -162,7 +159,7 @@ func (s *Store) readEpisodeSummary(projectSlug, episodeSlug string) (*model.Epis
 	} else {
 		sum.Theme = model.ThemeLight
 	}
-	sum.HasVideo = fileExists(filepath.Join(s.EpisodeDir(projectSlug, episodeSlug), "out.mp4"))
+	sum.HasVideo = fileExists(s.RenderOutputPath(projectSlug, episodeSlug))
 	return &sum, nil
 }
 
@@ -556,7 +553,6 @@ func (s *Store) CreateEpisode(in CreateEpisodeInput) (*model.EpisodeSummary, *mo
 		return nil, nil, fmt.Errorf("invalid theme %q (expected light or dark): %w", theme, ErrInvalid)
 	}
 
-	episodeDir := s.EpisodeDir(in.ProjectSlug, episodeSlug)
 	var script *model.EpisodeScript
 	if strings.TrimSpace(in.CloneFrom) != "" {
 		srcRef, err := s.ResolveEpisode(in.CloneFrom)
@@ -567,44 +563,25 @@ func (s *Store) CreateEpisode(in CreateEpisodeInput) (*model.EpisodeSummary, *mo
 		if err != nil {
 			return nil, nil, err
 		}
-		cloned := *srcScript
-		cloned.Slug = episodeSlug
-		cloned.Title = title
-		if in.Theme != "" {
-			cloned.Theme = in.Theme
-		}
-		script = &cloned
-
-		if err := os.MkdirAll(filepath.Join(episodeDir, "assets"), 0o755); err != nil {
-			return nil, nil, err
-		}
-		srcAssets := filepath.Join(srcRef.EpisodeDir, "assets")
-		if dirExists(srcAssets) {
-			if err := copyDir(srcAssets, filepath.Join(episodeDir, "assets")); err != nil {
-				_ = os.RemoveAll(episodeDir)
-				return nil, nil, err
-			}
-		}
+		cloned := s.cloneScriptWithAssets(srcScript, srcRef.ProjectSlug, srcRef.EpisodeSlug, in.ProjectSlug, episodeSlug, title, in.Theme)
+		script = cloned
 	} else {
-		if err := os.MkdirAll(filepath.Join(episodeDir, "assets"), 0o755); err != nil {
-			return nil, nil, err
-		}
 		script = createStarterEpisodeScript(episodeSlug, title, theme, s.readProjectLinkedCharacters(in.ProjectSlug))
 	}
 
 	now := nowISO()
 	tx, err := s.db.Begin()
 	if err != nil {
-		_ = os.RemoveAll(episodeDir)
+		s.cleanupEpisodeMedia(in.ProjectSlug, episodeSlug)
 		return nil, nil, err
 	}
 	if err := upsertEpisodeTx(tx, in.ProjectSlug, episodeSlug, script, now, now); err != nil {
 		_ = tx.Rollback()
-		_ = os.RemoveAll(episodeDir)
+		s.cleanupEpisodeMedia(in.ProjectSlug, episodeSlug)
 		return nil, nil, err
 	}
 	if err := tx.Commit(); err != nil {
-		_ = os.RemoveAll(episodeDir)
+		s.cleanupEpisodeMedia(in.ProjectSlug, episodeSlug)
 		return nil, nil, err
 	}
 
@@ -659,7 +636,7 @@ func (s *Store) UpdateEpisode(ref string, in UpdateEpisodeInput) (*model.Episode
 	return s.readEpisodeSummary(resolved.ProjectSlug, resolved.EpisodeSlug)
 }
 
-// DeleteEpisode removes the episode from SQLite and deletes its asset directory.
+// DeleteEpisode removes the episode from SQLite and cleans up its flat media files.
 func (s *Store) DeleteEpisode(ref string) (*EpisodeRef, error) {
 	resolved, err := s.ResolveEpisode(ref)
 	if err != nil {
@@ -670,8 +647,99 @@ func (s *Store) DeleteEpisode(ref string) (*EpisodeRef, error) {
 	`, resolved.ProjectSlug, resolved.EpisodeSlug); err != nil {
 		return nil, err
 	}
-	_ = os.RemoveAll(resolved.EpisodeDir)
+	s.cleanupEpisodeMedia(resolved.ProjectSlug, resolved.EpisodeSlug)
 	return resolved, nil
+}
+
+func (s *Store) cleanupEpisodeMedia(projectSlug, episodeSlug string) {
+	_ = os.Remove(s.RenderOutputPath(projectSlug, episodeSlug))
+	prefix := episodeAssetPrefix(projectSlug, episodeSlug)
+	for _, dir := range []string{s.AudioDir(), s.ImagesDir(), s.AvatarsDir()} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasPrefix(e.Name(), prefix) {
+				_ = os.Remove(filepath.Join(dir, e.Name()))
+			}
+		}
+	}
+}
+
+func (s *Store) cloneFlatAsset(oldRel, srcProj, srcEp, dstProj, dstEp string, copied map[string]string) string {
+	if oldRel == "" || strings.HasPrefix(oldRel, "http") || strings.HasPrefix(oldRel, "/") || strings.HasPrefix(oldRel, "data:") {
+		return oldRel
+	}
+	if mapped, ok := copied[oldRel]; ok {
+		return mapped
+	}
+
+	parts := strings.SplitN(filepath.ToSlash(oldRel), "/", 2)
+	if len(parts) != 2 {
+		return oldRel
+	}
+	folder, baseName := parts[0], parts[1]
+	srcPrefix := episodeAssetPrefix(srcProj, srcEp)
+	dstPrefix := episodeAssetPrefix(dstProj, dstEp)
+
+	// Only clone episode-owned assets (audio/, images/, or detached episode avatars)
+	if folder == "avatars" && !strings.HasPrefix(baseName, srcPrefix) {
+		return oldRel
+	}
+	if folder != "audio" && folder != "images" && folder != "avatars" {
+		return oldRel
+	}
+
+	srcAbs := filepath.Join(s.StorageDir, filepath.FromSlash(oldRel))
+	if !fileExists(srcAbs) {
+		return oldRel
+	}
+
+	cleanTail := strings.TrimPrefix(baseName, srcPrefix)
+	newName := dstPrefix + cleanTail
+	newRel := folder + "/" + newName
+	dstAbs := filepath.Join(s.StorageDir, filepath.FromSlash(newRel))
+	if err := copyFile(srcAbs, dstAbs); err != nil {
+		return oldRel
+	}
+	copied[oldRel] = newRel
+	return newRel
+}
+
+func (s *Store) cloneScriptWithAssets(src *model.EpisodeScript, srcProj, srcEp, dstProj, dstEp, title string, themeOverride model.ThemeMode) *model.EpisodeScript {
+	// Deep copy via JSON round-trip
+	raw, _ := json.Marshal(src)
+	var cloned model.EpisodeScript
+	_ = json.Unmarshal(raw, &cloned)
+
+	cloned.Slug = dstEp
+	cloned.Title = title
+	if themeOverride != "" {
+		cloned.Theme = themeOverride
+	}
+
+	copied := make(map[string]string)
+	if cloned.Audio != "" {
+		cloned.Audio = s.cloneFlatAsset(cloned.Audio, srcProj, srcEp, dstProj, dstEp, copied)
+	}
+	for i := range cloned.AudioVersions {
+		cloned.AudioVersions[i].Src = s.cloneFlatAsset(cloned.AudioVersions[i].Src, srcProj, srcEp, dstProj, dstEp, copied)
+	}
+	for i := range cloned.Scenes {
+		for j := range cloned.Scenes[i].Messages {
+			if cloned.Scenes[i].Messages[j].Src != "" {
+				cloned.Scenes[i].Messages[j].Src = s.cloneFlatAsset(cloned.Scenes[i].Messages[j].Src, srcProj, srcEp, dstProj, dstEp, copied)
+			}
+		}
+	}
+	for k, p := range cloned.Participants {
+		if p.Avatar != "" {
+			p.Avatar = s.cloneFlatAsset(p.Avatar, srcProj, srcEp, dstProj, dstEp, copied)
+			cloned.Participants[k] = p
+		}
+	}
+	return &cloned
 }
 
 // GetScript reads the full EpisodeScript for an episode from SQLite.
@@ -824,7 +892,7 @@ func (s *Store) SetScript(ref string, script *model.EpisodeScript, validate bool
 	return summary, nil, nil
 }
 
-// SaveEpisodeAudioBytes saves uploaded audio bytes to episode assets/ and returns the relative src path.
+// SaveEpisodeAudioBytes saves uploaded audio bytes to storage/audio/ and returns the storage-relative src path.
 func (s *Store) SaveEpisodeAudioBytes(projectSlug, episodeSlug, ext string, version int, data []byte) (string, error) {
 	exists, err := s.episodeExists(projectSlug, episodeSlug)
 	if err != nil {
@@ -847,19 +915,18 @@ func (s *Store) SaveEpisodeAudioBytes(projectSlug, episodeSlug, ext string, vers
 		version = 1
 	}
 
-	assetsDir := filepath.Join(s.EpisodeDir(projectSlug, episodeSlug), "assets")
-	if err := os.MkdirAll(assetsDir, 0o755); err != nil {
+	if err := os.MkdirAll(s.AudioDir(), 0o755); err != nil {
 		return "", err
 	}
 	shortID := randomHex(3)
-	storedFilename := fmt.Sprintf("music-v%d-%s.%s", version, shortID, ext)
-	if err := os.WriteFile(filepath.Join(assetsDir, storedFilename), data, 0o644); err != nil {
+	storedFilename := fmt.Sprintf("%smusic-v%d-%s.%s", episodeAssetPrefix(projectSlug, episodeSlug), version, shortID, ext)
+	if err := os.WriteFile(filepath.Join(s.AudioDir(), storedFilename), data, 0o644); err != nil {
 		return "", err
 	}
-	return "assets/" + storedFilename, nil
+	return "audio/" + storedFilename, nil
 }
 
-// DeleteEpisodeAudioFile safely deletes an audio file under the episode's assets/ directory.
+// DeleteEpisodeAudioFile safely deletes an audio file under storage/audio/.
 func (s *Store) DeleteEpisodeAudioFile(projectSlug, episodeSlug, src string) error {
 	exists, err := s.episodeExists(projectSlug, episodeSlug)
 	if err != nil {
@@ -872,16 +939,15 @@ func (s *Store) DeleteEpisodeAudioFile(projectSlug, episodeSlug, src string) err
 	if src == "" {
 		return fmt.Errorf("missing audio path: %w", ErrInvalid)
 	}
-	epDir := s.EpisodeDir(projectSlug, episodeSlug)
-	assetsDir, err := filepath.Abs(filepath.Join(epDir, "assets"))
+	audioDirAbs, err := filepath.Abs(s.AudioDir())
 	if err != nil {
 		return err
 	}
-	targetAbs, err := filepath.Abs(filepath.Join(epDir, src))
+	targetAbs, err := filepath.Abs(filepath.Join(s.StorageDir, filepath.FromSlash(src)))
 	if err != nil {
 		return err
 	}
-	if !strings.HasPrefix(targetAbs, assetsDir+string(filepath.Separator)) && targetAbs != assetsDir {
+	if !strings.HasPrefix(targetAbs, audioDirAbs+string(filepath.Separator)) {
 		return fmt.Errorf("invalid audio file path %q: %w", src, ErrInvalid)
 	}
 	_ = os.Remove(targetAbs)
@@ -937,8 +1003,8 @@ func (s *Store) AddAudio(ref string, in AddAudioInput) (*model.AudioVersion, err
 	}
 	nextVersion := maxVersion + 1
 	shortID := randomHex(3)
-	storedFilename := fmt.Sprintf("music-v%d-%s.%s", nextVersion, shortID, ext)
-	dst := filepath.Join(resolved.EpisodeDir, "assets", storedFilename)
+	storedFilename := fmt.Sprintf("%smusic-v%d-%s.%s", episodeAssetPrefix(resolved.ProjectSlug, resolved.EpisodeSlug), nextVersion, shortID, ext)
+	dst := filepath.Join(s.AudioDir(), storedFilename)
 	if err := copyFile(in.FilePath, dst); err != nil {
 		return nil, err
 	}
@@ -966,7 +1032,7 @@ func (s *Store) AddAudio(ref string, in AddAudioInput) (*model.AudioVersion, err
 		ID:          fmt.Sprintf("v%d-%s", nextVersion, shortID),
 		Version:     nextVersion,
 		Label:       label,
-		Src:         "assets/" + storedFilename,
+		Src:         "audio/" + storedFilename,
 		Filename:    filepath.Base(in.FilePath),
 		Style:       style,
 		BPM:         bpm,

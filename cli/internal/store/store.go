@@ -194,6 +194,35 @@ func Discover(rootFlag, storageFlag, dbFlag, startDir string) (*Store, error) {
 	return Open(repoRoot, storageDir, dbFlag)
 }
 
+func (s *Store) AvatarsDir() string {
+	return filepath.Join(s.StorageDir, "avatars")
+}
+
+func (s *Store) AudioDir() string {
+	return filepath.Join(s.StorageDir, "audio")
+}
+
+func (s *Store) ImagesDir() string {
+	return filepath.Join(s.StorageDir, "images")
+}
+
+func (s *Store) RendersDir() string {
+	return filepath.Join(s.StorageDir, "renders")
+}
+
+func (s *Store) RenderOutputPath(projectSlug, episodeSlug string) string {
+	return filepath.Join(s.RendersDir(), fmt.Sprintf("%s__%s.mp4", projectSlug, episodeSlug))
+}
+
+func (s *Store) RenderOutputRelPath(projectSlug, episodeSlug string) string {
+	return fmt.Sprintf("storage/renders/%s__%s.mp4", projectSlug, episodeSlug)
+}
+
+func episodeAssetPrefix(projectSlug, episodeSlug string) string {
+	return fmt.Sprintf("%s__%s__", projectSlug, episodeSlug)
+}
+
+// Legacy path helpers retained for migrating old storage/ layouts.
 func (s *Store) ProjectsDir() string {
 	return filepath.Join(s.StorageDir, "projects")
 }
@@ -222,7 +251,7 @@ func (s *Store) CharactersFile() string {
 	return filepath.Join(s.CharactersDir(), "characters.json")
 }
 
-func (s *Store) CharacterAvatarsDir() string {
+func (s *Store) LegacyCharacterAvatarsDir() string {
 	return filepath.Join(s.CharactersDir(), "avatars")
 }
 

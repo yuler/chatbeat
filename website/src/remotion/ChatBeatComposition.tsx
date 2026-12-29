@@ -68,10 +68,9 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
   const timeSec = frame / fps;
 
   const palette = WECHAT_THEMES[script.theme] ?? WECHAT_THEMES.light;
-  const assetBaseUrl =
-    episodeBaseUrl ?? staticFile(`projects/${projectSlug}/episodes/${script.slug}`);
-  const resolvedCharactersBaseUrl =
-    charactersBaseUrl ?? staticFile("characters");
+  const defaultStorageBase = staticFile("").replace(/\/+$/, "");
+  const assetBaseUrl = episodeBaseUrl ?? defaultStorageBase;
+  const resolvedCharactersBaseUrl = charactersBaseUrl ?? defaultStorageBase;
   const participants = resolveParticipants(
     script.participants,
     characters,

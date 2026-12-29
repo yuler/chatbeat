@@ -287,7 +287,7 @@ export function WorkspaceLayout() {
     async (projectSlug: string, episode: EpisodeSummary) => {
       const ok = await confirm({
         title: `删除剧集「${episode.title}」？`,
-        description: `将永久删除 storage/projects/${projectSlug}/episodes/${episode.slug} 目录下的所有文件。`,
+        description: `将永久删除剧集「${projectSlug}/${episode.slug}」及其关联的音频、图片与渲染视频。`,
         confirmLabel: "删除剧集",
         destructive: true,
       });

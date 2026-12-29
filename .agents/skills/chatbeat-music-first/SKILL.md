@@ -19,7 +19,11 @@ Instead, invert the balance:
 ## Phase 1: Story → Rich Rhymed Lyrics & Google Flow Music Prompt
 
 ### 1. Gather Context
-- Read `storage/projects/<project>/project.json`, `storage/projects/<project>/episodes/<slug>/script.json`, and `storage/characters/characters.json` to confirm participants (`isSelf`, names, avatars) and theme (`light` / `dark`).
+- Read the episode script from SQLite via CLI:
+  ```bash
+  mise run cli:dev -- episode script get <project>/<slug>
+  ```
+- Confirm participants (`isSelf`, names, avatars) and theme (`light` / `dark`).
 - Collect the user's raw chat logs, story premise, or punchlines.
 
 ### 2. Target Structure & Duration
@@ -39,7 +43,10 @@ Always include these constraints in `script.musicPrompt.prompt`:
 - **Minimalist Beat**: `stripped-back minimalist percussion only—punchy dry kick, crisp snapping snare, tight handclaps, subtle sub-bass pulse, dramatic beat stops on pauses; NO intro buildup, NO busy melodic synths, NO cluttered background instruments.`
 
 ### 5. Save Phase 1 Output & Handoff
-- Write `musicPrompt` (`bpm`, `style`, `prompt`, `lyrics`) into `storage/projects/<project>/episodes/<slug>/script.json`.
+- Write `musicPrompt` (`bpm`, `style`, `prompt`, `lyrics`) and sparse draft scenes into SQLite via:
+  ```bash
+  mise run cli:dev -- episode script set <project>/<slug> -f <json-file>
+  ```
 - Present the ready-to-paste combined prompt (`prompt` + `Lyrics:`) to the user and wait for them to generate the MP3 in Google Flow Music.
 
 ---

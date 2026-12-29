@@ -548,7 +548,7 @@ func newEpisodeRenderCmd(a *App) *cobra.Command {
 			if err := runner(st, ref, fps, renderOut, a.Stderr); err != nil {
 				return fmt.Errorf("render %s failed: %w", ref.String(), err)
 			}
-			outPath := ref.EpisodeDir + "/out.mp4"
+			outPath := st.RenderOutputPath(ref.ProjectSlug, ref.EpisodeSlug)
 			return a.Output(map[string]any{
 				"ok":     true,
 				"ref":    ref.String(),

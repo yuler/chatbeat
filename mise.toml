@@ -7,16 +7,22 @@ description = "Install workspace dependencies"
 run = "bun install"
 
 [tasks.dev]
-description = "Start the Chatbeat studio preview & tap-sync dev server"
-depends = ["website:dev"]
+description = "Start Go API server (chatbeat serve) and Vite preview studio together"
+run = '''
+trap 'kill 0' EXIT INT TERM
+(cd cli && go run ./cmd/chatbeat serve --addr "${CHATBEAT_API_ADDR:-127.0.0.1:4310}") &
+(cd website && bun run dev) &
+wait
+'''
 
 [tasks.studio]
 description = "Open Remotion Studio for frame-by-frame inspection"
 depends = ["website:studio"]
 
 [tasks.render]
-description = "Render an episode to MP4 (usage: mise run render -- demo-overtime)"
-depends = ["website:render"]
+description = "Render an episode to MP4 via Go CLI + Remotion (usage: mise run render -- demo-overtime)"
+dir = "cli"
+run = "go run ./cmd/chatbeat episode render"
 
 [tasks.test]
 description = "Run all tests"
@@ -79,6 +85,11 @@ run = "rm -rf dist .remotion"
 description = "Run Go CLI directly via go run (usage: mise run cli:dev -- project list)"
 dir = "cli"
 run = "go run ./cmd/chatbeat"
+
+[tasks."cli:serve"]
+description = "Start the Go HTTP API server (default: http://127.0.0.1:4310)"
+dir = "cli"
+run = "go run ./cmd/chatbeat serve"
 
 [tasks."cli:build"]
 description = "Build standalone chatbeat Go CLI binary to cli/dist/chatbeat"

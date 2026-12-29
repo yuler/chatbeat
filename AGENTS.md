@@ -9,13 +9,13 @@ Guidelines for coding agents working in `chatbeat`.
 - `website`: React + Vite + `@remotion/player` preview studio (proxies `/api` to Go API server) and Remotion headless renderer.
 - `cli`: Standalone Go CLI & HTTP API server (`chatbeat`) using pure-Go SQLite (`modernc.org/sqlite`) for projects, characters, episodes, scripts, audio, and rendering.
 - `storage/chatbeat.db`: SQLite database storing structured metadata & scripts (`projects`, `characters`, `project_characters`, `episodes`, `episode_characters`, `audio_versions`).
-- `storage/characters/avatars/`, `storage/projects/<project>/episodes/<slug>/assets/`, `storage/sfx/`, `out.mp4`: static media files on disk.
+- `storage/avatars/`, `storage/audio/`, `storage/images/`, `storage/renders/`, `storage/sfx/`: flat static media directories on disk (referenced in SQLite via paths relative to `storage/`).
 
 ## Commands
 
 - `mise run setup` — install dependencies
 - `mise run dev` — start Go API server (`chatbeat serve`) and Vite preview studio together
-- `mise run render -- <project>/<slug>` — render episode to `storage/projects/<project>/episodes/<slug>/out.mp4` (also accepts unique `<slug>`)
+- `mise run render -- <project>/<slug>` — render episode to `storage/renders/<project>__<slug>.mp4` (also accepts unique `<slug>`)
 - `mise run typecheck` — typecheck all workspaces
 - `mise run build` — build website and CLI
 - `mise run test` — run tests (Go CLI, store, and HTTP API server)

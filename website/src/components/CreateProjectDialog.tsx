@@ -117,7 +117,7 @@ export function CreateProjectDialog({
                 className="font-mono-tabular"
               />
               <p className="text-[11px] text-muted-foreground">
-                存储路径：storage/projects/{slug.trim() || "<auto>"}/
+                项目标识：{slug.trim() || "<auto>"}（存入 storage/chatbeat.db）
               </p>
             </div>
           )}

@@ -20,6 +20,7 @@ func newDBCmd(a *App) *cobra.Command {
 
 	cmd.AddCommand(
 		newDBMigrateJSONCmd(a),
+		newDBMigrateMediaCmd(a),
 		newDBExportCmd(a),
 		newDBImportCmd(a),
 	)
@@ -48,6 +49,27 @@ func newDBMigrateJSONCmd(a *App) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&keepLegacy, "keep-legacy", false, "Keep legacy JSON files on disk after importing")
 	return cmd
+}
+
+func newDBMigrateMediaCmd(a *App) *cobra.Command {
+	return &cobra.Command{
+		Use:   "migrate-media",
+		Short: "Flatten legacy storage/projects/ and storage/characters/ media into storage/{avatars,audio,images,renders}/",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			st, err := a.store()
+			if err != nil {
+				return err
+			}
+			res, err := st.MigrateToFlatMedia()
+			if err != nil {
+				return err
+			}
+			return a.Output(map[string]any{"ok": true, "migration": res}, func(w io.Writer) {
+				fmt.Fprintf(w, "Flattened storage media: %d avatar(s), %d audio, %d image(s), %d render(s) moved; %d episode(s) updated.\n",
+					res.AvatarsMoved, res.AudioMoved, res.ImagesMoved, res.RendersMoved, res.EpisodesUpdated)
+			})
+		},
+	}
 }
 
 func newDBExportCmd(a *App) *cobra.Command {
