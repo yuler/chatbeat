@@ -169,7 +169,7 @@ export const api = {
       episodeSlug: string,
     ): Promise<EpisodeScript> {
       const res = await fetch(
-        `/projects/${projectSlug}/episodes/${episodeSlug}/script.json?t=${Date.now()}`,
+        `/api/projects/${projectSlug}/episodes/${episodeSlug}/script`,
       );
       if (!res.ok) {
         throw new Error(`加载剧集失败 (HTTP ${res.status})`);

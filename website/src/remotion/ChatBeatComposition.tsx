@@ -11,6 +11,7 @@ import {
 } from "remotion";
 import {
   getActiveEffects,
+  getActiveLyric,
   getSceneIndexAtTime,
   getSortedScenes,
   resolveParticipants,
@@ -20,6 +21,7 @@ import {
   type ResolvedSceneTransition,
 } from "@chatbeat/shared";
 import { evaluateCameraEffects } from "./effects";
+import { LyricOverlay } from "./LyricOverlay";
 import { StatusBar } from "./StatusBar";
 import { WECHAT_THEMES } from "./theme";
 import { WeChatSceneView } from "./WeChatSceneView";
@@ -101,6 +103,7 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
 
   // Evaluate 5 polished cinematic camera effects
   const activeEffects = getActiveEffects(script.effects, timeSec);
+  const activeLyric = getActiveLyric(script.lyrics, timeSec);
   const bpm = script.musicPrompt?.bpm ?? 120;
   const fx = evaluateCameraEffects(activeEffects, frame, bpm);
 
@@ -111,7 +114,12 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
     : null;
 
   // Collect SFX trigger frames for send/receive message bubbles (transitions stay silent)
-  const sfxEvents: Array<{ frame: number; isSelf: boolean; key: string }> = [];
+  const sfxEvents: Array<{
+    frame: number;
+    isSelf: boolean;
+    key: string;
+    ducked: boolean;
+  }> = [];
   if (script.soundEffects) {
     for (const scene of scenes) {
       for (const msg of scene.messages) {
@@ -124,10 +132,17 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
         ) {
           const isSelf = Boolean(participants[msg.senderId]?.isSelf);
           const triggerFrame = Math.max(0, Math.round(msg.time * fps));
+          const lyricAtMsg = getActiveLyric(script.lyrics, msg.time);
+          const effectsAtMsg = getActiveEffects(script.effects, msg.time);
+          const ducked =
+            lyricAtMsg?.intensity === "chorus" ||
+            lyricAtMsg?.intensity === "drop" ||
+            effectsAtMsg.some((item) => item.effect.type === "beat-pulse");
           sfxEvents.push({
             frame: triggerFrame,
             isSelf,
             key: `${scene.id}-${msg.id}`,
+            ducked,
           });
         }
       }
@@ -431,12 +446,12 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
       {/* Main music track */}
       {audioSrc && <Audio src={audioSrc} />}
 
-      {/* Optional WeChat ding-dong SFX */}
+      {/* Optional WeChat ding-dong SFX (ducked during chorus/drop/beat-pulse) */}
       {sfxEvents.map((ev) => (
         <Sequence key={ev.key} from={ev.frame} durationInFrames={Math.round(fps * 0.45)}>
           <Audio
             src={staticFile(ev.isSelf ? "sfx/send.wav" : "sfx/receive.wav")}
-            volume={0.32}
+            volume={ev.ducked ? 0.1 : 0.32}
           />
         </Sequence>
       ))}
@@ -626,6 +641,15 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
           }}
         />
       )}
+
+      {/* 6. Rhythmic on-screen lyric overlay (anchored above bottom WeChat input bar) */}
+      <LyricOverlay
+        lyric={activeLyric}
+        timeSec={timeSec}
+        fps={fps}
+        bpm={bpm}
+        theme={script.theme}
+      />
     </AbsoluteFill>
   );
 };

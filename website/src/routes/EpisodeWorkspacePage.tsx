@@ -865,7 +865,6 @@ export function EpisodeWorkspacePage() {
               compositionHeight={Math.round((script.width || 1080) * (19.5 / 9))}
               controls={false}
               clickToPlay
-              loop
               style={{ width: "100%", height: "100%" }}
             />
           </IPhoneProFrame>
