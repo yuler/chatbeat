@@ -1,7 +1,9 @@
 package store
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -31,39 +33,78 @@ var allowedAvatarExts = map[string]string{
 const maxAvatarBytes = 8 * 1024 * 1024
 
 func (s *Store) readGlobalCharacters() []model.Character {
-	data, err := os.ReadFile(s.CharactersFile())
+	rows, err := s.db.Query(`
+		SELECT id, nickname, avatar, avatar_color, avatar_text, bio, is_self, created_at, updated_at
+		FROM characters
+		ORDER BY rowid ASC
+	`)
 	if err != nil {
 		return []model.Character{}
 	}
-	var chars []model.Character
-	if err := json.Unmarshal(data, &chars); err != nil {
-		return []model.Character{}
+	defer rows.Close()
+
+	chars := make([]model.Character, 0)
+	for rows.Next() {
+		var c model.Character
+		var isSelf int
+		if err := rows.Scan(
+			&c.ID, &c.Nickname, &c.Avatar, &c.AvatarColor,
+			&c.AvatarText, &c.Bio, &isSelf, &c.CreatedAt, &c.UpdatedAt,
+		); err != nil {
+			continue
+		}
+		c.IsSelf = isSelf != 0
+		chars = append(chars, c)
 	}
 	return chars
 }
 
-func (s *Store) writeGlobalCharacters(chars []model.Character) error {
-	if chars == nil {
-		chars = []model.Character{}
+func (s *Store) readCharacterByID(id string) (*model.Character, error) {
+	var c model.Character
+	var isSelf int
+	err := s.db.QueryRow(`
+		SELECT id, nickname, avatar, avatar_color, avatar_text, bio, is_self, created_at, updated_at
+		FROM characters
+		WHERE id = ?
+	`, id).Scan(
+		&c.ID, &c.Nickname, &c.Avatar, &c.AvatarColor,
+		&c.AvatarText, &c.Bio, &isSelf, &c.CreatedAt, &c.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("character %q: %w", id, ErrNotFound)
 	}
-	return writeJSONAtomic(s.CharactersFile(), chars)
+	if err != nil {
+		return nil, err
+	}
+	c.IsSelf = isSelf != 0
+	return &c, nil
 }
 
 func (s *Store) readProjectLinkedCharacters(projectSlug string) []model.Character {
-	meta, err := s.readProjectMetaFile(projectSlug)
-	if err != nil || len(meta.CharacterIDs) == 0 {
+	rows, err := s.db.Query(`
+		SELECT c.id, c.nickname, c.avatar, c.avatar_color, c.avatar_text, c.bio, c.is_self, c.created_at, c.updated_at
+		FROM project_characters pc
+		JOIN characters c ON c.id = pc.character_id
+		WHERE pc.project_slug = ?
+		ORDER BY pc.position ASC, c.id ASC
+	`, projectSlug)
+	if err != nil {
 		return nil
 	}
-	all := s.readGlobalCharacters()
-	byID := make(map[string]model.Character, len(all))
-	for _, c := range all {
-		byID[c.ID] = c
-	}
-	res := make([]model.Character, 0, len(meta.CharacterIDs))
-	for _, id := range meta.CharacterIDs {
-		if c, ok := byID[id]; ok {
-			res = append(res, c)
+	defer rows.Close()
+
+	res := make([]model.Character, 0)
+	for rows.Next() {
+		var c model.Character
+		var isSelf int
+		if err := rows.Scan(
+			&c.ID, &c.Nickname, &c.Avatar, &c.AvatarColor,
+			&c.AvatarText, &c.Bio, &isSelf, &c.CreatedAt, &c.UpdatedAt,
+		); err != nil {
+			continue
 		}
+		c.IsSelf = isSelf != 0
+		res = append(res, c)
 	}
 	return res
 }
@@ -72,53 +113,40 @@ func (s *Store) computeGlobalCharacterUsage() (projects map[string][]string, epi
 	projects = make(map[string][]string)
 	episodes = make(map[string][]string)
 
-	projEntries, err := os.ReadDir(s.ProjectsDir())
-	if err != nil {
-		return projects, episodes
+	if rows, err := s.db.Query(`
+		SELECT character_id, project_slug
+		FROM project_characters
+		ORDER BY project_slug ASC
+	`); err == nil {
+		for rows.Next() {
+			var cid, pslug string
+			if rows.Scan(&cid, &pslug) == nil {
+				projects[cid] = append(projects[cid], pslug)
+			}
+		}
+		rows.Close()
 	}
 
-	for _, pe := range projEntries {
-		if !pe.IsDir() {
-			continue
-		}
-		projectSlug := pe.Name()
-		if meta, err := s.readProjectMetaFile(projectSlug); err == nil {
-			seen := make(map[string]bool)
-			for _, cid := range meta.CharacterIDs {
-				if !seen[cid] {
-					seen[cid] = true
-					projects[cid] = append(projects[cid], projectSlug)
-				}
+	if rows, err := s.db.Query(`
+		SELECT character_id, project_slug, episode_slug
+		FROM episode_characters
+		ORDER BY project_slug ASC, episode_slug ASC
+	`); err == nil {
+		for rows.Next() {
+			var cid, pslug, eslug string
+			if rows.Scan(&cid, &pslug, &eslug) == nil {
+				episodes[cid] = append(episodes[cid], pslug+"/"+eslug)
 			}
 		}
-
-		epEntries, err := os.ReadDir(s.EpisodesDir(projectSlug))
-		if err != nil {
-			continue
-		}
-		for _, ee := range epEntries {
-			if !ee.IsDir() {
-				continue
-			}
-			scriptPath := s.ScriptPath(projectSlug, ee.Name())
-			data, err := os.ReadFile(scriptPath)
-			if err != nil {
-				continue
-			}
-			var script model.EpisodeScript
-			if json.Unmarshal(data, &script) != nil {
-				continue
-			}
-			seenInEp := make(map[string]bool)
-			for _, p := range script.Participants {
-				if p.CharacterID != "" && !seenInEp[p.CharacterID] {
-					seenInEp[p.CharacterID] = true
-					episodes[p.CharacterID] = append(episodes[p.CharacterID], projectSlug+"/"+ee.Name())
-				}
-			}
-		}
+		rows.Close()
 	}
+
 	return projects, episodes
+}
+
+// ListRawCharacters returns all global characters without usage annotations (useful for render props).
+func (s *Store) ListRawCharacters() []model.Character {
+	return s.readGlobalCharacters()
 }
 
 // ListCharacters returns all global characters annotated with usage in projects & episodes.
@@ -146,12 +174,24 @@ func (s *Store) ListCharacters() []model.CharacterWithUsage {
 
 // GetCharacter finds a single global character by ID.
 func (s *Store) GetCharacter(id string) (*model.CharacterWithUsage, error) {
-	for _, c := range s.ListCharacters() {
-		if c.ID == id {
-			return &c, nil
-		}
+	ch, err := s.readCharacterByID(id)
+	if err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("character %q: %w", id, ErrNotFound)
+	projUsage, epUsage := s.computeGlobalCharacterUsage()
+	p := projUsage[ch.ID]
+	if p == nil {
+		p = []string{}
+	}
+	e := epUsage[ch.ID]
+	if e == nil {
+		e = []string{}
+	}
+	return &model.CharacterWithUsage{
+		Character:      *ch,
+		UsedInProjects: p,
+		UsedInEpisodes: e,
+	}, nil
 }
 
 func uniqueCharacterID(existing []model.Character, base string) string {
@@ -176,6 +216,13 @@ func firstRune(s string) string {
 		return string(r)
 	}
 	return ""
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // CreateCharacterInput specifies parameters for CreateCharacter.
@@ -214,7 +261,7 @@ func (s *Store) CreateCharacter(in CreateCharacterInput) (*model.CharacterWithUs
 	}
 
 	if in.LinkToProjectSlug != "" {
-		if _, err := s.readProjectMetaFile(in.LinkToProjectSlug); err != nil {
+		if _, err := s.readProjectMeta(in.LinkToProjectSlug); err != nil {
 			return nil, err
 		}
 	}
@@ -229,18 +276,11 @@ func (s *Store) CreateCharacter(in CreateCharacterInput) (*model.CharacterWithUs
 		avatarText = firstRune(nickname)
 	}
 
-	newChar := model.Character{
-		ID:          charID,
-		Nickname:    nickname,
-		Bio:         strings.TrimSpace(in.Bio),
-		AvatarColor: color,
-		AvatarText:  avatarText,
-		IsSelf:      in.IsSelf,
-		CreatedAt:   now,
-		UpdatedAt:   now,
-	}
-
-	if err := s.writeGlobalCharacters(append(existing, newChar)); err != nil {
+	_, err := s.db.Exec(`
+		INSERT INTO characters (id, nickname, avatar, avatar_color, avatar_text, bio, is_self, created_at, updated_at)
+		VALUES (?, ?, '', ?, ?, ?, ?, ?, ?)
+	`, charID, nickname, color, avatarText, strings.TrimSpace(in.Bio), boolToInt(in.IsSelf), now, now)
+	if err != nil {
 		return nil, err
 	}
 
@@ -265,19 +305,11 @@ type UpdateCharacterInput struct {
 
 // UpdateCharacter modifies an existing global character.
 func (s *Store) UpdateCharacter(id string, in UpdateCharacterInput) (*model.CharacterWithUsage, error) {
-	existing := s.readGlobalCharacters()
-	idx := -1
-	for i, c := range existing {
-		if c.ID == id {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		return nil, fmt.Errorf("character %q: %w", id, ErrNotFound)
+	cur, err := s.readCharacterByID(id)
+	if err != nil {
+		return nil, err
 	}
 
-	cur := existing[idx]
 	if in.Nickname != nil {
 		trimmed := strings.TrimSpace(*in.Nickname)
 		if trimmed == "" {
@@ -309,8 +341,12 @@ func (s *Store) UpdateCharacter(id string, in UpdateCharacterInput) (*model.Char
 	}
 	cur.UpdatedAt = nowISO()
 
-	existing[idx] = cur
-	if err := s.writeGlobalCharacters(existing); err != nil {
+	_, err = s.db.Exec(`
+		UPDATE characters
+		SET nickname = ?, avatar = ?, avatar_color = ?, avatar_text = ?, bio = ?, is_self = ?, updated_at = ?
+		WHERE id = ?
+	`, cur.Nickname, cur.Avatar, cur.AvatarColor, cur.AvatarText, cur.Bio, boolToInt(cur.IsSelf), cur.UpdatedAt, id)
+	if err != nil {
 		return nil, err
 	}
 	return s.GetCharacter(id)
@@ -329,18 +365,10 @@ func (s *Store) removeGlobalCharacterAvatarFiles(characterID string) {
 	}
 }
 
-// SetCharacterAvatar copies a local PNG/JPG/WebP file into storage/characters/avatars/ and updates characters.json.
+// SetCharacterAvatar copies a local PNG/JPG/WebP file into storage/characters/avatars/ and updates SQLite.
 func (s *Store) SetCharacterAvatar(id, srcFile string) (*model.CharacterWithUsage, error) {
-	existing := s.readGlobalCharacters()
-	idx := -1
-	for i, c := range existing {
-		if c.ID == id {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		return nil, fmt.Errorf("character %q: %w", id, ErrNotFound)
+	if _, err := s.readCharacterByID(id); err != nil {
+		return nil, err
 	}
 
 	info, err := os.Stat(srcFile)
@@ -362,20 +390,46 @@ func (s *Store) SetCharacterAvatar(id, srcFile string) (*model.CharacterWithUsag
 		return nil, fmt.Errorf("unsupported avatar format %q (supported: png, jpg, jpeg, webp): %w", filepath.Ext(srcFile), ErrInvalid)
 	}
 
+	data, err := os.ReadFile(srcFile)
+	if err != nil {
+		return nil, err
+	}
+	return s.SetCharacterAvatarBytes(id, ext, data)
+}
+
+// SetCharacterAvatarBytes writes avatar bytes (ext: "png"|"jpg"|"webp") to storage/characters/avatars/ and updates SQLite.
+func (s *Store) SetCharacterAvatarBytes(id, ext string, data []byte) (*model.CharacterWithUsage, error) {
+	if _, err := s.readCharacterByID(id); err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, fmt.Errorf("avatar image is empty: %w", ErrInvalid)
+	}
+	if len(data) > maxAvatarBytes {
+		return nil, fmt.Errorf("avatar image exceeds 8MB limit: %w", ErrInvalid)
+	}
+	normExt, ok := allowedAvatarExts["."+strings.TrimPrefix(strings.ToLower(ext), ".")]
+	if !ok {
+		return nil, fmt.Errorf("unsupported avatar format %q: %w", ext, ErrInvalid)
+	}
+
 	if err := os.MkdirAll(s.CharacterAvatarsDir(), 0o755); err != nil {
 		return nil, err
 	}
 	s.removeGlobalCharacterAvatarFiles(id)
 
-	filename := fmt.Sprintf("%s.%s", id, ext)
+	filename := fmt.Sprintf("%s.%s", id, normExt)
 	dst := filepath.Join(s.CharacterAvatarsDir(), filename)
-	if err := copyFile(srcFile, dst); err != nil {
+	if err := os.WriteFile(dst, data, 0o644); err != nil {
 		return nil, err
 	}
 
-	existing[idx].Avatar = "avatars/" + filename
-	existing[idx].UpdatedAt = nowISO()
-	if err := s.writeGlobalCharacters(existing); err != nil {
+	_, err := s.db.Exec(`
+		UPDATE characters
+		SET avatar = ?, updated_at = ?
+		WHERE id = ?
+	`, "avatars/"+filename, nowISO(), id)
+	if err != nil {
 		return nil, err
 	}
 	return s.GetCharacter(id)
@@ -394,144 +448,164 @@ type DeleteCharacterResult struct {
 }
 
 // DeleteCharacter detaches the character from all projects and episodes (snapshotting name/avatar),
-// removes its global avatar files, and deletes it from characters.json.
+// deletes the character from SQLite (cascading join tables), and removes its global avatar files.
 func (s *Store) DeleteCharacter(id string) (*DeleteCharacterResult, error) {
-	existing := s.readGlobalCharacters()
-	idx := -1
-	for i, c := range existing {
-		if c.ID == id {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		return nil, fmt.Errorf("character %q: %w", id, ErrNotFound)
-	}
-
-	target := existing[idx]
-	detachedProjects, detachedEpisodes := s.detachCharacterGlobally(target)
-	s.removeGlobalCharacterAvatarFiles(id)
-
-	next := make([]model.Character, 0, len(existing)-1)
-	next = append(next, existing[:idx]...)
-	next = append(next, existing[idx+1:]...)
-	if err := s.writeGlobalCharacters(next); err != nil {
+	target, err := s.readCharacterByID(id)
+	if err != nil {
 		return nil, err
 	}
+
+	var globalAvatarAbs string
+	if target.Avatar != "" {
+		candidate := filepath.Join(s.CharactersDir(), target.Avatar)
+		if fileExists(candidate) {
+			globalAvatarAbs = candidate
+		}
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+
+	detachedProjects := []string{}
+	pRows, err := tx.Query(`
+		SELECT project_slug
+		FROM project_characters
+		WHERE character_id = ?
+		ORDER BY project_slug ASC
+	`, id)
+	if err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	for pRows.Next() {
+		var pslug string
+		if pRows.Scan(&pslug) == nil {
+			detachedProjects = append(detachedProjects, pslug)
+		}
+	}
+	pRows.Close()
+
+	now := nowISO()
+	for _, pslug := range detachedProjects {
+		if _, err := tx.Exec(`UPDATE projects SET updated_at = ? WHERE slug = ?`, now, pslug); err != nil {
+			_ = tx.Rollback()
+			return nil, err
+		}
+	}
+
+	type epKey struct {
+		projectSlug string
+		episodeSlug string
+	}
+	var affectedEps []epKey
+	eRows, err := tx.Query(`
+		SELECT project_slug, episode_slug
+		FROM episode_characters
+		WHERE character_id = ?
+		ORDER BY project_slug ASC, episode_slug ASC
+	`, id)
+	if err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	for eRows.Next() {
+		var k epKey
+		if eRows.Scan(&k.projectSlug, &k.episodeSlug) == nil {
+			affectedEps = append(affectedEps, k)
+		}
+	}
+	eRows.Close()
+
+	detachedEpisodes := []string{}
+	for _, ep := range affectedEps {
+		var participantsRaw string
+		err := tx.QueryRow(`
+			SELECT participants_json
+			FROM episodes
+			WHERE project_slug = ? AND slug = ?
+		`, ep.projectSlug, ep.episodeSlug).Scan(&participantsRaw)
+		if err != nil {
+			continue
+		}
+		var participants map[string]model.Participant
+		if json.Unmarshal([]byte(participantsRaw), &participants) != nil {
+			continue
+		}
+
+		modified := false
+		epDir := s.EpisodeDir(ep.projectSlug, ep.episodeSlug)
+		for key, p := range participants {
+			if p.CharacterID != target.ID {
+				continue
+			}
+			modified = true
+			effectiveName := strings.TrimSpace(p.NameOverride)
+			if effectiveName == "" {
+				effectiveName = target.Nickname
+			}
+			if effectiveName == "" {
+				effectiveName = p.Name
+			}
+			p.Name = effectiveName
+			p.CharacterID = ""
+			p.NameOverride = ""
+			if target.AvatarColor != "" {
+				p.AvatarColor = target.AvatarColor
+			}
+			if target.AvatarText != "" {
+				p.AvatarText = target.AvatarText
+			}
+			if p.IsSelf == nil && target.IsSelf {
+				v := true
+				p.IsSelf = &v
+			}
+			if p.Avatar == "" && globalAvatarAbs != "" {
+				ext := filepath.Ext(globalAvatarAbs)
+				if ext == "" {
+					ext = ".png"
+				}
+				destName := fmt.Sprintf("avatar-%s%s", target.ID, ext)
+				if copyFile(globalAvatarAbs, filepath.Join(epDir, "assets", destName)) == nil {
+					p.Avatar = "assets/" + destName
+				}
+			}
+			participants[key] = p
+		}
+
+		if modified {
+			nextBytes, err := json.Marshal(participants)
+			if err != nil {
+				_ = tx.Rollback()
+				return nil, err
+			}
+			if _, err := tx.Exec(`
+				UPDATE episodes
+				SET participants_json = ?, updated_at = ?
+				WHERE project_slug = ? AND slug = ?
+			`, string(nextBytes), now, ep.projectSlug, ep.episodeSlug); err != nil {
+				_ = tx.Rollback()
+				return nil, err
+			}
+			detachedEpisodes = append(detachedEpisodes, ep.projectSlug+"/"+ep.episodeSlug)
+		}
+	}
+
+	if _, err := tx.Exec(`DELETE FROM characters WHERE id = ?`, id); err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+
+	s.removeGlobalCharacterAvatarFiles(id)
 
 	return &DeleteCharacterResult{
 		ID:               id,
 		DetachedProjects: detachedProjects,
 		DetachedEpisodes: detachedEpisodes,
 	}, nil
-}
-
-func (s *Store) detachCharacterGlobally(ch model.Character) (detachedProjects []string, detachedEpisodes []string) {
-	detachedProjects = []string{}
-	detachedEpisodes = []string{}
-
-	projEntries, err := os.ReadDir(s.ProjectsDir())
-	if err != nil {
-		return detachedProjects, detachedEpisodes
-	}
-
-	var globalAvatarAbs string
-	if ch.Avatar != "" {
-		candidate := filepath.Join(s.CharactersDir(), ch.Avatar)
-		if fileExists(candidate) {
-			globalAvatarAbs = candidate
-		}
-	}
-
-	for _, pe := range projEntries {
-		if !pe.IsDir() {
-			continue
-		}
-		projectSlug := pe.Name()
-
-		if meta, err := s.readProjectMetaFile(projectSlug); err == nil {
-			filtered := make([]string, 0, len(meta.CharacterIDs))
-			removed := false
-			for _, cid := range meta.CharacterIDs {
-				if cid == ch.ID {
-					removed = true
-				} else {
-					filtered = append(filtered, cid)
-				}
-			}
-			if removed {
-				meta.CharacterIDs = filtered
-				meta.UpdatedAt = nowISO()
-				_ = s.writeProjectMetaFile(projectSlug, meta)
-				detachedProjects = append(detachedProjects, projectSlug)
-			}
-		}
-
-		epEntries, err := os.ReadDir(s.EpisodesDir(projectSlug))
-		if err != nil {
-			continue
-		}
-		for _, ee := range epEntries {
-			if !ee.IsDir() {
-				continue
-			}
-			epDir := s.EpisodeDir(projectSlug, ee.Name())
-			scriptPath := s.ScriptPath(projectSlug, ee.Name())
-			data, err := os.ReadFile(scriptPath)
-			if err != nil {
-				continue
-			}
-			var script model.EpisodeScript
-			if json.Unmarshal(data, &script) != nil {
-				continue
-			}
-
-			modified := false
-			for key, p := range script.Participants {
-				if p.CharacterID != ch.ID {
-					continue
-				}
-				modified = true
-				effectiveName := strings.TrimSpace(p.NameOverride)
-				if effectiveName == "" {
-					effectiveName = ch.Nickname
-				}
-				if effectiveName == "" {
-					effectiveName = p.Name
-				}
-				p.Name = effectiveName
-				p.CharacterID = ""
-				p.NameOverride = ""
-				if ch.AvatarColor != "" {
-					p.AvatarColor = ch.AvatarColor
-				}
-				if ch.AvatarText != "" {
-					p.AvatarText = ch.AvatarText
-				}
-				if p.IsSelf == nil && ch.IsSelf {
-					v := true
-					p.IsSelf = &v
-				}
-				if p.Avatar == "" && globalAvatarAbs != "" {
-					ext := filepath.Ext(globalAvatarAbs)
-					if ext == "" {
-						ext = ".png"
-					}
-					destName := fmt.Sprintf("avatar-%s%s", ch.ID, ext)
-					if copyFile(globalAvatarAbs, filepath.Join(epDir, "assets", destName)) == nil {
-						p.Avatar = "assets/" + destName
-					}
-				}
-				script.Participants[key] = p
-			}
-
-			if modified {
-				if writeJSONAtomic(scriptPath, &script) == nil {
-					detachedEpisodes = append(detachedEpisodes, projectSlug+"/"+ee.Name())
-				}
-			}
-		}
-	}
-
-	return detachedProjects, detachedEpisodes
 }

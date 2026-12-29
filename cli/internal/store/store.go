@@ -2,8 +2,8 @@ package store
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	_ "modernc.org/sqlite"
 )
 
 var (
@@ -23,29 +25,107 @@ var (
 	ErrInvalid  = errors.New("invalid input")
 )
 
-// Store provides filesystem access to Chatbeat's storage/ directory.
+// Store provides SQLite + filesystem media access to Chatbeat's storage/ directory.
 type Store struct {
 	RepoRoot   string
 	StorageDir string
+	DBPath     string
+	db         *sql.DB
 }
 
-// New constructs a Store rooted at storageDir (and optional repoRoot).
-func New(repoRoot, storageDir string) *Store {
-	return &Store{
+// Open initializes a SQLite-backed Store at storageDir (and dbPath if non-empty,
+// otherwise <storageDir>/chatbeat.db). It applies embedded schema migrations and
+// automatically imports legacy JSON files if the database is empty.
+func Open(repoRoot, storageDir, dbPath string) (*Store, error) {
+	if dbPath == "" {
+		dbPath = filepath.Join(storageDir, "chatbeat.db")
+	}
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		return nil, fmt.Errorf("create db parent directory: %w", err)
+	}
+
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite %s: %w", dbPath, err)
+	}
+
+	// Single writer connection avoids SQLITE_BUSY under concurrent goroutines in Go.
+	db.SetMaxOpenConns(1)
+
+	pragmas := []string{
+		`PRAGMA journal_mode = WAL`,
+		`PRAGMA foreign_keys = ON`,
+		`PRAGMA busy_timeout = 5000`,
+		`PRAGMA synchronous = NORMAL`,
+	}
+	for _, p := range pragmas {
+		if _, err := db.Exec(p); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("exec %s: %w", p, err)
+		}
+	}
+
+	if err := runMigrations(db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
+	st := &Store{
 		RepoRoot:   repoRoot,
 		StorageDir: storageDir,
+		DBPath:     dbPath,
+		db:         db,
 	}
+
+	// Auto-migrate legacy JSON files once when the database is empty.
+	if empty, err := st.isEmpty(); err == nil && empty && st.hasLegacyJSON() {
+		if _, err := st.MigrateFromLegacyJSON(true); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("auto-migrate legacy json: %w", err)
+		}
+	}
+
+	return st, nil
 }
 
-// Discover resolves the repository root and storage directory from explicit flags,
-// environment variables, or by walking upward from startDir.
-func Discover(rootFlag, storageFlag, startDir string) (*Store, error) {
+// Close closes the underlying SQLite database connection.
+func (s *Store) Close() error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	return s.db.Close()
+}
+
+// DB exposes the underlying *sql.DB for diagnostics or tests.
+func (s *Store) DB() *sql.DB {
+	return s.db
+}
+
+func (s *Store) isEmpty() (bool, error) {
+	var pCount, cCount int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM projects`).Scan(&pCount); err != nil {
+		return false, err
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM characters`).Scan(&cCount); err != nil {
+		return false, err
+	}
+	return pCount == 0 && cCount == 0, nil
+}
+
+// Discover resolves the repository root, storage directory, and DB path from explicit flags,
+// environment variables, or by walking upward from startDir, then opens the SQLite store.
+func Discover(rootFlag, storageFlag, dbFlag, startDir string) (*Store, error) {
 	if storageFlag == "" {
 		storageFlag = strings.TrimSpace(os.Getenv("CHATBEAT_STORAGE_DIR"))
 	}
 	if rootFlag == "" {
 		rootFlag = strings.TrimSpace(os.Getenv("CHATBEAT_ROOT"))
 	}
+	if dbFlag == "" {
+		dbFlag = strings.TrimSpace(os.Getenv("CHATBEAT_DB"))
+	}
+
+	var repoRoot, storageDir string
 
 	if rootFlag != "" {
 		absRoot, err := filepath.Abs(rootFlag)
@@ -58,48 +138,60 @@ func Discover(rootFlag, storageFlag, startDir string) (*Store, error) {
 		} else if !filepath.IsAbs(sd) {
 			sd = filepath.Join(absRoot, sd)
 		}
-		return New(absRoot, sd), nil
-	}
-
-	if storageFlag != "" {
+		repoRoot, storageDir = absRoot, sd
+	} else if storageFlag != "" {
 		absStorage, err := filepath.Abs(storageFlag)
 		if err != nil {
 			return nil, fmt.Errorf("resolve storage dir: %w", err)
 		}
-		return New(filepath.Dir(absStorage), absStorage), nil
-	}
-
-	if startDir == "" {
-		var err error
-		startDir, err = os.Getwd()
-		if err != nil {
-			return nil, fmt.Errorf("get working directory: %w", err)
-		}
-	}
-
-	dir, err := filepath.Abs(startDir)
-	if err != nil {
-		return nil, err
-	}
-
-	for {
-		storageCandidate := filepath.Join(dir, "storage")
-		if info, err := os.Stat(storageCandidate); err == nil && info.IsDir() {
-			return New(dir, storageCandidate), nil
-		}
-		if _, err := os.Stat(filepath.Join(dir, "mise.toml")); err == nil {
-			if _, err2 := os.Stat(filepath.Join(dir, "website")); err2 == nil {
-				return New(dir, storageCandidate), nil
+		repoRoot, storageDir = filepath.Dir(absStorage), absStorage
+	} else {
+		if startDir == "" {
+			var err error
+			startDir, err = os.Getwd()
+			if err != nil {
+				return nil, fmt.Errorf("get working directory: %w", err)
 			}
 		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
+
+		dir, err := filepath.Abs(startDir)
+		if err != nil {
+			return nil, err
 		}
-		dir = parent
+
+		for {
+			storageCandidate := filepath.Join(dir, "storage")
+			if info, err := os.Stat(storageCandidate); err == nil && info.IsDir() {
+				repoRoot, storageDir = dir, storageCandidate
+				break
+			}
+			if _, err := os.Stat(filepath.Join(dir, "mise.toml")); err == nil {
+				if _, err2 := os.Stat(filepath.Join(dir, "website")); err2 == nil {
+					repoRoot, storageDir = dir, storageCandidate
+					break
+				}
+			}
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+			dir = parent
+		}
+
+		if storageDir == "" {
+			return nil, fmt.Errorf("could not locate chatbeat repository root from %s (pass --root or --storage-dir, or set CHATBEAT_ROOT)", startDir)
+		}
 	}
 
-	return nil, fmt.Errorf("could not locate chatbeat repository root from %s (pass --root or --storage-dir, or set CHATBEAT_ROOT)", startDir)
+	if dbFlag != "" && !filepath.IsAbs(dbFlag) {
+		absDB, err := filepath.Abs(dbFlag)
+		if err != nil {
+			return nil, fmt.Errorf("resolve db path: %w", err)
+		}
+		dbFlag = absDB
+	}
+
+	return Open(repoRoot, storageDir, dbFlag)
 }
 
 func (s *Store) ProjectsDir() string {
@@ -134,7 +226,7 @@ func (s *Store) CharacterAvatarsDir() string {
 	return filepath.Join(s.CharactersDir(), "avatars")
 }
 
-// Slugify mirrors website/vite.config.ts slugify().
+// Slugify mirrors the canonical slug generation rules.
 func Slugify(input, fallback string) string {
 	s := strings.ToLower(strings.TrimSpace(input))
 	s = nonASCIIRe.ReplaceAllString(s, "-")
@@ -143,19 +235,6 @@ func Slugify(input, fallback string) string {
 		return fallback
 	}
 	return s
-}
-
-func uniqueDirSlug(parentDir, base, fallback string) string {
-	clean := Slugify(base, fallback)
-	if _, err := os.Stat(filepath.Join(parentDir, clean)); os.IsNotExist(err) {
-		return clean
-	}
-	for i := 2; ; i++ {
-		candidate := fmt.Sprintf("%s-%d", clean, i)
-		if _, err := os.Stat(filepath.Join(parentDir, candidate)); os.IsNotExist(err) {
-			return candidate
-		}
-	}
 }
 
 func nowISO() string {
@@ -168,43 +247,6 @@ func randomHex(nBytes int) string {
 		return fmt.Sprintf("%x", time.Now().UnixNano())
 	}
 	return hex.EncodeToString(b)
-}
-
-// writeJSONAtomic writes pretty-printed JSON with trailing newline atomically via temp file + rename.
-func writeJSONAtomic(path string, v any) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := os.Chmod(tmpName, 0o644); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	return os.Rename(tmpName, path)
 }
 
 func copyFile(src, dst string) error {

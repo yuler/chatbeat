@@ -545,7 +545,7 @@ func newEpisodeRenderCmd(a *App) *cobra.Command {
 			if a.useJSON() {
 				renderOut = a.Stderr
 			}
-			if err := runner(st.RepoRoot, ref.String(), fps, renderOut, a.Stderr); err != nil {
+			if err := runner(st, ref, fps, renderOut, a.Stderr); err != nil {
 				return fmt.Errorf("render %s failed: %w", ref.String(), err)
 			}
 			outPath := ref.EpisodeDir + "/out.mp4"

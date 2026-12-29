@@ -7,14 +7,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
-	"path/filepath"
-	"strconv"
 	"strings"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
+	"chatbeat/cli/internal/server"
 	"chatbeat/cli/internal/store"
 )
 
@@ -39,7 +37,7 @@ func (e *ExitError) Error() string {
 }
 
 // RenderRunner executes an episode render (injectable for tests).
-type RenderRunner func(repoRoot, episodeRef string, fps int, stdout, stderr io.Writer) error
+type RenderRunner func(st *store.Store, ref *store.EpisodeRef, fps int, stdout, stderr io.Writer) error
 
 // App encapsulates CLI IO, global flags, and dependencies.
 type App struct {
@@ -51,7 +49,10 @@ type App struct {
 	Yes          bool
 	RootDir      string
 	StorageDir   string
+	DBPath       string
 	RenderRunner RenderRunner
+
+	openedStore *store.Store
 }
 
 // NewDefaultApp constructs an App wired to standard OS streams.
@@ -69,20 +70,8 @@ func NewDefaultApp() *App {
 	}
 }
 
-func defaultRenderRunner(repoRoot, episodeRef string, fps int, stdout, stderr io.Writer) error {
-	websiteDir := filepath.Join(repoRoot, "website")
-	if _, err := os.Stat(websiteDir); err != nil {
-		return fmt.Errorf("website directory not found at %s: %w", websiteDir, err)
-	}
-	args := []string{"run", "render", "--", episodeRef}
-	if fps > 0 {
-		args = append(args, "--fps", strconv.Itoa(fps))
-	}
-	cmd := exec.Command("bun", args...)
-	cmd.Dir = websiteDir
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
-	return cmd.Run()
+func defaultRenderRunner(st *store.Store, ref *store.EpisodeRef, fps int, stdout, stderr io.Writer) error {
+	return server.RenderEpisodeSync(st, ref, fps, stdout, stderr)
 }
 
 func (a *App) useJSON() bool {
@@ -90,7 +79,22 @@ func (a *App) useJSON() bool {
 }
 
 func (a *App) store() (*store.Store, error) {
-	return store.Discover(a.RootDir, a.StorageDir, "")
+	if a.openedStore != nil {
+		return a.openedStore, nil
+	}
+	st, err := store.Discover(a.RootDir, a.StorageDir, a.DBPath, "")
+	if err != nil {
+		return nil, err
+	}
+	a.openedStore = st
+	return st, nil
+}
+
+func (a *App) closeStore() {
+	if a.openedStore != nil {
+		_ = a.openedStore.Close()
+		a.openedStore = nil
+	}
 }
 
 func (a *App) writeJSON(w io.Writer, v any) error {
@@ -162,11 +166,14 @@ func NewRootCmd(a *App) *cobra.Command {
 	root.PersistentFlags().BoolVarP(&a.Yes, "yes", "y", false, "Confirm destructive or overwrite operations")
 	root.PersistentFlags().StringVar(&a.RootDir, "root", "", "Chatbeat repository root directory (overrides CHATBEAT_ROOT)")
 	root.PersistentFlags().StringVar(&a.StorageDir, "storage-dir", "", "Chatbeat storage directory (overrides CHATBEAT_STORAGE_DIR)")
+	root.PersistentFlags().StringVar(&a.DBPath, "db", "", "SQLite database path (overrides CHATBEAT_DB, default: <storage>/chatbeat.db)")
 
 	root.AddCommand(
 		newProjectCmd(a),
 		newCharacterCmd(a),
 		newEpisodeCmd(a),
+		newDBCmd(a),
+		newServeCmd(a),
 	)
 
 	return root
@@ -174,6 +181,7 @@ func NewRootCmd(a *App) *cobra.Command {
 
 // Execute runs the CLI with the provided arguments and returns the exit code.
 func (a *App) Execute(args []string) int {
+	defer a.closeStore()
 	root := NewRootCmd(a)
 	root.SetArgs(args)
 

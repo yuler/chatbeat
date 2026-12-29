@@ -12,7 +12,14 @@ import (
 func newTempStore(t *testing.T) *Store {
 	t.Helper()
 	root := t.TempDir()
-	return New(root, filepath.Join(root, "storage"))
+	st, err := Open(root, filepath.Join(root, "storage"), "")
+	if err != nil {
+		t.Fatalf("Open temp store: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = st.Close()
+	})
+	return st
 }
 
 func TestProjectCharacterEpisodeLifecycle(t *testing.T) {
@@ -173,5 +180,76 @@ func TestAudioVersionsLifecycle(t *testing.T) {
 	}
 	if fileExists(filepath.Join(st.EpisodeDir("p", "e1"), av.Src)) {
 		t.Fatal("expected audio file to be deleted")
+	}
+}
+
+func TestLegacyJSONAutoMigrationAndSnapshotRoundTrip(t *testing.T) {
+	root := t.TempDir()
+	storageDir := filepath.Join(root, "storage")
+
+	// Seed legacy JSON files on disk
+	charsDir := filepath.Join(storageDir, "characters")
+	if err := os.MkdirAll(charsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(charsDir, "characters.json"), []byte(`[
+		{"id":"boss","nickname":"老板","avatarColor":"#07C160","avatarText":"老","createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z"}
+	]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	epDir := filepath.Join(storageDir, "projects", "demo", "episodes", "ep-1")
+	if err := os.MkdirAll(epDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(storageDir, "projects", "demo", "project.json"), []byte(`{
+		"slug":"demo","name":"Demo Project","wechatTheme":"dark","characterIds":["boss"],"createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z"
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(epDir, "script.json"), []byte(`{
+		"slug":"ep-1","title":"第一集","theme":"dark","fps":30,"width":1080,"height":1920,"durationSec":12,
+		"participants":{"boss":{"id":"boss","characterId":"boss","name":"老板"}},
+		"scenes":[{"id":"s1","title":"老板","startTime":0,"messages":[]}],
+		"lyrics":[]
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Opening the store auto-migrates and deletes legacy JSON files
+	st, err := Open(root, storageDir, "")
+	if err != nil {
+		t.Fatalf("Open with legacy JSON: %v", err)
+	}
+	defer st.Close()
+
+	if fileExists(filepath.Join(charsDir, "characters.json")) {
+		t.Fatal("expected legacy characters.json to be removed after auto-migration")
+	}
+	if fileExists(filepath.Join(epDir, "script.json")) {
+		t.Fatal("expected legacy script.json to be removed after auto-migration")
+	}
+
+	chars := st.ListCharacters()
+	if len(chars) != 1 || chars[0].ID != "boss" || len(chars[0].UsedInEpisodes) != 1 || chars[0].UsedInEpisodes[0] != "demo/ep-1" {
+		t.Fatalf("unexpected migrated characters: %+v", chars)
+	}
+
+	// Snapshot export + import into a brand new DB
+	snap, err := st.ExportSnapshot()
+	if err != nil {
+		t.Fatalf("ExportSnapshot: %v", err)
+	}
+
+	st2 := newTempStore(t)
+	if _, err := st2.ImportSnapshot(snap, true); err != nil {
+		t.Fatalf("ImportSnapshot: %v", err)
+	}
+	proj, err := st2.GetProject("demo")
+	if err != nil {
+		t.Fatalf("GetProject after import: %v", err)
+	}
+	if proj.Name != "Demo Project" || len(proj.Episodes) != 1 {
+		t.Fatalf("unexpected imported project: %+v", proj)
 	}
 }

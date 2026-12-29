@@ -1,7 +1,9 @@
 package store
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,16 +25,50 @@ var allowedAudioExts = map[string]bool{
 
 const maxAudioBytes = 100 * 1024 * 1024
 
-// EpisodeRef identifies a resolved episode on disk.
+// EpisodeRef identifies a resolved episode.
 type EpisodeRef struct {
 	ProjectSlug string `json:"projectSlug"`
 	EpisodeSlug string `json:"episodeSlug"`
 	EpisodeDir  string `json:"episodeDir"`
-	ScriptPath  string `json:"scriptPath"`
 }
 
 func (r EpisodeRef) String() string {
 	return r.ProjectSlug + "/" + r.EpisodeSlug
+}
+
+func (s *Store) episodeExists(projectSlug, episodeSlug string) (bool, error) {
+	var exists int
+	err := s.db.QueryRow(`
+		SELECT 1 FROM episodes WHERE project_slug = ? AND slug = ?
+	`, projectSlug, episodeSlug).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *Store) uniqueEpisodeSlug(projectSlug, base, fallback string) (string, error) {
+	clean := Slugify(base, fallback)
+	exists, err := s.episodeExists(projectSlug, clean)
+	if err != nil {
+		return "", err
+	}
+	if !exists {
+		return clean, nil
+	}
+	for i := 2; ; i++ {
+		candidate := fmt.Sprintf("%s-%d", clean, i)
+		exists, err := s.episodeExists(projectSlug, candidate)
+		if err != nil {
+			return "", err
+		}
+		if !exists {
+			return candidate, nil
+		}
+	}
 }
 
 // ResolveEpisode resolves "<project>/<episode>" or a globally unique "<episode>".
@@ -48,35 +84,45 @@ func (s *Store) ResolveEpisode(target string) (*EpisodeRef, error) {
 			return nil, fmt.Errorf("invalid episode reference %q (expected <project>/<episode>): %w", target, ErrInvalid)
 		}
 		projectSlug, episodeSlug := parts[0], parts[1]
-		scriptPath := s.ScriptPath(projectSlug, episodeSlug)
-		if !fileExists(scriptPath) {
+		exists, err := s.episodeExists(projectSlug, episodeSlug)
+		if err != nil {
+			return nil, err
+		}
+		if !exists {
 			return nil, fmt.Errorf("episode %q: %w", target, ErrNotFound)
 		}
 		return &EpisodeRef{
 			ProjectSlug: projectSlug,
 			EpisodeSlug: episodeSlug,
 			EpisodeDir:  s.EpisodeDir(projectSlug, episodeSlug),
-			ScriptPath:  scriptPath,
 		}, nil
 	}
 
+	rows, err := s.db.Query(`
+		SELECT project_slug, slug
+		FROM episodes
+		WHERE slug = ?
+		ORDER BY project_slug ASC
+	`, target)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
 	matches := make([]EpisodeRef, 0)
-	projEntries, err := os.ReadDir(s.ProjectsDir())
-	if err == nil {
-		for _, pe := range projEntries {
-			if !pe.IsDir() {
-				continue
-			}
-			scriptPath := s.ScriptPath(pe.Name(), target)
-			if fileExists(scriptPath) {
-				matches = append(matches, EpisodeRef{
-					ProjectSlug: pe.Name(),
-					EpisodeSlug: target,
-					EpisodeDir:  s.EpisodeDir(pe.Name(), target),
-					ScriptPath:  scriptPath,
-				})
-			}
+	for rows.Next() {
+		var pslug, eslug string
+		if err := rows.Scan(&pslug, &eslug); err != nil {
+			return nil, err
 		}
+		matches = append(matches, EpisodeRef{
+			ProjectSlug: pslug,
+			EpisodeSlug: eslug,
+			EpisodeDir:  s.EpisodeDir(pslug, eslug),
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 
 	if len(matches) == 0 {
@@ -95,42 +141,33 @@ func (s *Store) ResolveEpisode(target string) (*EpisodeRef, error) {
 }
 
 func (s *Store) readEpisodeSummary(projectSlug, episodeSlug string) (*model.EpisodeSummary, error) {
-	scriptPath := s.ScriptPath(projectSlug, episodeSlug)
-	data, err := os.ReadFile(scriptPath)
+	var sum model.EpisodeSummary
+	var theme string
+	err := s.db.QueryRow(`
+		SELECT slug, title, theme, duration_sec, scene_count, updated_at
+		FROM episodes
+		WHERE project_slug = ? AND slug = ?
+	`, projectSlug, episodeSlug).Scan(
+		&sum.Slug, &sum.Title, &theme, &sum.DurationSec, &sum.SceneCount, &sum.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("episode %s/%s: %w", projectSlug, episodeSlug, ErrNotFound)
+	}
 	if err != nil {
 		return nil, err
 	}
-	var script model.EpisodeScript
-	if err := json.Unmarshal(data, &script); err != nil {
-		return nil, err
+	sum.ProjectSlug = projectSlug
+	if theme == string(model.ThemeDark) {
+		sum.Theme = model.ThemeDark
+	} else {
+		sum.Theme = model.ThemeLight
 	}
-	stat, err := os.Stat(scriptPath)
-	if err != nil {
-		return nil, err
-	}
-	title := script.Title
-	if title == "" {
-		title = episodeSlug
-	}
-	theme := model.ThemeLight
-	if script.Theme == model.ThemeDark {
-		theme = model.ThemeDark
-	}
-	return &model.EpisodeSummary{
-		ProjectSlug: projectSlug,
-		Slug:        episodeSlug,
-		Title:       title,
-		Theme:       theme,
-		DurationSec: script.DurationSec,
-		SceneCount:  len(script.Scenes),
-		HasVideo:    fileExists(filepath.Join(s.EpisodeDir(projectSlug, episodeSlug), "out.mp4")),
-		UpdatedAt:   stat.ModTime().UTC().Format("2006-01-02T15:04:05.000Z"),
-	}, nil
+	sum.HasVideo = fileExists(filepath.Join(s.EpisodeDir(projectSlug, episodeSlug), "out.mp4"))
+	return &sum, nil
 }
 
 // ListEpisodes lists episodes for a specific project, or across all projects if projectSlug is empty.
 func (s *Store) ListEpisodes(projectSlug string) ([]model.EpisodeSummary, error) {
-	out := make([]model.EpisodeSummary, 0)
 	if projectSlug != "" {
 		proj, err := s.GetProject(projectSlug)
 		if err != nil {
@@ -143,6 +180,7 @@ func (s *Store) ListEpisodes(projectSlug string) ([]model.EpisodeSummary, error)
 	if err != nil {
 		return nil, err
 	}
+	out := make([]model.EpisodeSummary, 0)
 	for _, p := range projects {
 		out = append(out, p.Episodes...)
 	}
@@ -155,7 +193,7 @@ func (s *Store) GetEpisode(ref string) (*EpisodeRef, *model.EpisodeSummary, *mod
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	script, err := s.GetScript(ref)
+	script, err := s.GetScript(resolved.String())
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -307,6 +345,165 @@ func createStarterEpisodeScript(slug, title string, theme model.ThemeMode, proje
 	}
 }
 
+// upsertEpisodeTx writes an episode and syncs its episode_characters and audio_versions tables within tx.
+func upsertEpisodeTx(tx *sql.Tx, projectSlug, episodeSlug string, script *model.EpisodeScript, createdAt, updatedAt string) error {
+	script.Slug = episodeSlug
+	theme := string(model.ThemeLight)
+	if script.Theme == model.ThemeDark {
+		theme = string(model.ThemeDark)
+	}
+	title := script.Title
+	if title == "" {
+		title = episodeSlug
+	}
+
+	var soundEffects sql.NullInt64
+	if script.SoundEffects != nil {
+		soundEffects = sql.NullInt64{Int64: int64(boolToInt(*script.SoundEffects)), Valid: true}
+	}
+
+	musicPromptJSON := ""
+	if script.MusicPrompt != nil {
+		b, err := json.Marshal(script.MusicPrompt)
+		if err != nil {
+			return err
+		}
+		musicPromptJSON = string(b)
+	}
+
+	participants := script.Participants
+	if participants == nil {
+		participants = map[string]model.Participant{}
+	}
+	participantsBytes, err := json.Marshal(participants)
+	if err != nil {
+		return err
+	}
+
+	scenes := script.Scenes
+	if scenes == nil {
+		scenes = []model.ChatScene{}
+	}
+	scenesBytes, err := json.Marshal(scenes)
+	if err != nil {
+		return err
+	}
+
+	effects := script.Effects
+	if effects == nil {
+		effects = []model.CameraEffect{}
+	}
+	effectsBytes, err := json.Marshal(effects)
+	if err != nil {
+		return err
+	}
+
+	lyrics := script.Lyrics
+	if lyrics == nil {
+		lyrics = []model.LyricLine{}
+	}
+	lyricsBytes, err := json.Marshal(lyrics)
+	if err != nil {
+		return err
+	}
+
+	if createdAt == "" {
+		createdAt = updatedAt
+	}
+
+	_, err = tx.Exec(`
+		INSERT INTO episodes (
+			project_slug, slug, title, theme, fps, width, height, duration_sec,
+			audio, active_audio_version_id, sound_effects,
+			music_prompt_json, participants_json, scenes_json, effects_json, lyrics_json,
+			scene_count, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(project_slug, slug) DO UPDATE SET
+			title = excluded.title,
+			theme = excluded.theme,
+			fps = excluded.fps,
+			width = excluded.width,
+			height = excluded.height,
+			duration_sec = excluded.duration_sec,
+			audio = excluded.audio,
+			active_audio_version_id = excluded.active_audio_version_id,
+			sound_effects = excluded.sound_effects,
+			music_prompt_json = excluded.music_prompt_json,
+			participants_json = excluded.participants_json,
+			scenes_json = excluded.scenes_json,
+			effects_json = excluded.effects_json,
+			lyrics_json = excluded.lyrics_json,
+			scene_count = excluded.scene_count,
+			updated_at = excluded.updated_at
+	`,
+		projectSlug, episodeSlug, title, theme, script.FPS, script.Width, script.Height, script.DurationSec,
+		script.Audio, script.ActiveAudioVersionID, soundEffects,
+		musicPromptJSON, string(participantsBytes), string(scenesBytes), string(effectsBytes), string(lyricsBytes),
+		len(scenes), createdAt, updatedAt,
+	)
+	if err != nil {
+		return err
+	}
+
+	// Sync episode_characters index (only for character IDs that exist in characters table)
+	if _, err := tx.Exec(`
+		DELETE FROM episode_characters WHERE project_slug = ? AND episode_slug = ?
+	`, projectSlug, episodeSlug); err != nil {
+		return err
+	}
+
+	seenChar := make(map[string]bool)
+	for _, p := range participants {
+		if p.CharacterID == "" || seenChar[p.CharacterID] {
+			continue
+		}
+		seenChar[p.CharacterID] = true
+		var exists int
+		if err := tx.QueryRow(`SELECT 1 FROM characters WHERE id = ?`, p.CharacterID).Scan(&exists); err == nil {
+			if _, err := tx.Exec(`
+				INSERT OR IGNORE INTO episode_characters (project_slug, episode_slug, character_id)
+				VALUES (?, ?, ?)
+			`, projectSlug, episodeSlug, p.CharacterID); err != nil {
+				return err
+			}
+		}
+	}
+
+	// Sync audio_versions table
+	if _, err := tx.Exec(`
+		DELETE FROM audio_versions WHERE project_slug = ? AND episode_slug = ?
+	`, projectSlug, episodeSlug); err != nil {
+		return err
+	}
+	for _, av := range script.AudioVersions {
+		var bpm sql.NullInt64
+		if av.BPM != nil {
+			bpm = sql.NullInt64{Int64: int64(*av.BPM), Valid: true}
+		}
+		var dur sql.NullFloat64
+		if av.DurationSec != nil {
+			dur = sql.NullFloat64{Float64: *av.DurationSec, Valid: true}
+		}
+		avCreated := av.CreatedAt
+		if avCreated == "" {
+			avCreated = updatedAt
+		}
+		if _, err := tx.Exec(`
+			INSERT INTO audio_versions (
+				project_slug, episode_slug, id, version, label, src,
+				filename, style, bpm, note, duration_sec, created_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`,
+			projectSlug, episodeSlug, av.ID, av.Version, av.Label, av.Src,
+			av.Filename, av.Style, bpm, av.Note, dur, avCreated,
+		); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
 // CreateEpisodeInput specifies parameters for CreateEpisode.
 type CreateEpisodeInput struct {
 	ProjectSlug string
@@ -318,7 +515,7 @@ type CreateEpisodeInput struct {
 
 // CreateEpisode creates a new episode (starter template or cloned from another episode).
 func (s *Store) CreateEpisode(in CreateEpisodeInput) (*model.EpisodeSummary, *model.EpisodeScript, error) {
-	meta, err := s.readProjectMetaFile(in.ProjectSlug)
+	meta, err := s.readProjectMeta(in.ProjectSlug)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -327,24 +524,25 @@ func (s *Store) CreateEpisode(in CreateEpisodeInput) (*model.EpisodeSummary, *mo
 		return nil, nil, fmt.Errorf("episode title must not be empty: %w", ErrInvalid)
 	}
 
-	episodesDir := s.EpisodesDir(in.ProjectSlug)
-	if err := os.MkdirAll(episodesDir, 0o755); err != nil {
-		return nil, nil, err
-	}
-
 	requestedSlug := strings.TrimSpace(in.Slug)
 	var episodeSlug string
 	if requestedSlug != "" {
 		episodeSlug = Slugify(requestedSlug, "episode")
 	} else {
-		episodeSlug = uniqueDirSlug(episodesDir, title, "episode")
+		episodeSlug, err = s.uniqueEpisodeSlug(in.ProjectSlug, title, "episode")
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	if !SlugRegexp.MatchString(episodeSlug) {
 		return nil, nil, fmt.Errorf("invalid episode slug %q: %w", episodeSlug, ErrInvalid)
 	}
 
-	episodeDir := s.EpisodeDir(in.ProjectSlug, episodeSlug)
-	if _, err := os.Stat(episodeDir); err == nil {
+	exists, err := s.episodeExists(in.ProjectSlug, episodeSlug)
+	if err != nil {
+		return nil, nil, err
+	}
+	if exists {
 		return nil, nil, fmt.Errorf("episode %s/%s: %w", in.ProjectSlug, episodeSlug, ErrConflict)
 	}
 
@@ -358,6 +556,7 @@ func (s *Store) CreateEpisode(in CreateEpisodeInput) (*model.EpisodeSummary, *mo
 		return nil, nil, fmt.Errorf("invalid theme %q (expected light or dark): %w", theme, ErrInvalid)
 	}
 
+	episodeDir := s.EpisodeDir(in.ProjectSlug, episodeSlug)
 	var script *model.EpisodeScript
 	if strings.TrimSpace(in.CloneFrom) != "" {
 		srcRef, err := s.ResolveEpisode(in.CloneFrom)
@@ -393,7 +592,18 @@ func (s *Store) CreateEpisode(in CreateEpisodeInput) (*model.EpisodeSummary, *mo
 		script = createStarterEpisodeScript(episodeSlug, title, theme, s.readProjectLinkedCharacters(in.ProjectSlug))
 	}
 
-	if err := writeJSONAtomic(s.ScriptPath(in.ProjectSlug, episodeSlug), script); err != nil {
+	now := nowISO()
+	tx, err := s.db.Begin()
+	if err != nil {
+		_ = os.RemoveAll(episodeDir)
+		return nil, nil, err
+	}
+	if err := upsertEpisodeTx(tx, in.ProjectSlug, episodeSlug, script, now, now); err != nil {
+		_ = tx.Rollback()
+		_ = os.RemoveAll(episodeDir)
+		return nil, nil, err
+	}
+	if err := tx.Commit(); err != nil {
 		_ = os.RemoveAll(episodeDir)
 		return nil, nil, err
 	}
@@ -411,65 +621,176 @@ type UpdateEpisodeInput struct {
 	Theme *model.ThemeMode
 }
 
-// UpdateEpisode updates title and/or theme in script.json.
+// UpdateEpisode updates title and/or theme for an episode.
 func (s *Store) UpdateEpisode(ref string, in UpdateEpisodeInput) (*model.EpisodeSummary, error) {
 	resolved, err := s.ResolveEpisode(ref)
 	if err != nil {
 		return nil, err
 	}
-	script, err := s.GetScript(resolved.String())
+	sum, err := s.readEpisodeSummary(resolved.ProjectSlug, resolved.EpisodeSlug)
 	if err != nil {
 		return nil, err
 	}
+	title := sum.Title
+	theme := sum.Theme
+
 	if in.Title != nil {
 		trimmed := strings.TrimSpace(*in.Title)
 		if trimmed == "" {
 			return nil, fmt.Errorf("episode title must not be empty: %w", ErrInvalid)
 		}
-		script.Title = trimmed
+		title = trimmed
 	}
 	if in.Theme != nil {
 		if *in.Theme != model.ThemeLight && *in.Theme != model.ThemeDark {
 			return nil, fmt.Errorf("invalid theme %q (expected light or dark): %w", *in.Theme, ErrInvalid)
 		}
-		script.Theme = *in.Theme
+		theme = *in.Theme
 	}
-	if err := writeJSONAtomic(resolved.ScriptPath, script); err != nil {
+
+	_, err = s.db.Exec(`
+		UPDATE episodes
+		SET title = ?, theme = ?, updated_at = ?
+		WHERE project_slug = ? AND slug = ?
+	`, title, string(theme), nowISO(), resolved.ProjectSlug, resolved.EpisodeSlug)
+	if err != nil {
 		return nil, err
 	}
 	return s.readEpisodeSummary(resolved.ProjectSlug, resolved.EpisodeSlug)
 }
 
-// DeleteEpisode removes the entire episode directory.
+// DeleteEpisode removes the episode from SQLite and deletes its asset directory.
 func (s *Store) DeleteEpisode(ref string) (*EpisodeRef, error) {
 	resolved, err := s.ResolveEpisode(ref)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.RemoveAll(resolved.EpisodeDir); err != nil {
+	if _, err := s.db.Exec(`
+		DELETE FROM episodes WHERE project_slug = ? AND slug = ?
+	`, resolved.ProjectSlug, resolved.EpisodeSlug); err != nil {
 		return nil, err
 	}
+	_ = os.RemoveAll(resolved.EpisodeDir)
 	return resolved, nil
 }
 
-// GetScript reads and parses script.json for an episode.
+// GetScript reads the full EpisodeScript for an episode from SQLite.
 func (s *Store) GetScript(ref string) (*model.EpisodeScript, error) {
 	resolved, err := s.ResolveEpisode(ref)
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(resolved.ScriptPath)
+	return s.getScriptByKeys(resolved.ProjectSlug, resolved.EpisodeSlug)
+}
+
+func (s *Store) getScriptByKeys(projectSlug, episodeSlug string) (*model.EpisodeScript, error) {
+	var script model.EpisodeScript
+	var theme string
+	var soundEffects sql.NullInt64
+	var musicPromptRaw, participantsRaw, scenesRaw, effectsRaw, lyricsRaw string
+
+	err := s.db.QueryRow(`
+		SELECT slug, title, theme, fps, width, height, duration_sec,
+		       audio, active_audio_version_id, sound_effects,
+		       music_prompt_json, participants_json, scenes_json, effects_json, lyrics_json
+		FROM episodes
+		WHERE project_slug = ? AND slug = ?
+	`, projectSlug, episodeSlug).Scan(
+		&script.Slug, &script.Title, &theme, &script.FPS, &script.Width, &script.Height, &script.DurationSec,
+		&script.Audio, &script.ActiveAudioVersionID, &soundEffects,
+		&musicPromptRaw, &participantsRaw, &scenesRaw, &effectsRaw, &lyricsRaw,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("episode %s/%s: %w", projectSlug, episodeSlug, ErrNotFound)
+	}
 	if err != nil {
 		return nil, err
 	}
-	var script model.EpisodeScript
-	if err := json.Unmarshal(data, &script); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", resolved.ScriptPath, err)
+
+	if theme == string(model.ThemeDark) {
+		script.Theme = model.ThemeDark
+	} else {
+		script.Theme = model.ThemeLight
 	}
+	if soundEffects.Valid {
+		v := soundEffects.Int64 != 0
+		script.SoundEffects = &v
+	}
+
+	if strings.TrimSpace(musicPromptRaw) != "" {
+		var mp model.MusicPromptConfig
+		if err := json.Unmarshal([]byte(musicPromptRaw), &mp); err != nil {
+			return nil, fmt.Errorf("unmarshal music_prompt_json: %w", err)
+		}
+		script.MusicPrompt = &mp
+	}
+	if err := json.Unmarshal([]byte(participantsRaw), &script.Participants); err != nil {
+		return nil, fmt.Errorf("unmarshal participants_json: %w", err)
+	}
+	if script.Participants == nil {
+		script.Participants = map[string]model.Participant{}
+	}
+	if err := json.Unmarshal([]byte(scenesRaw), &script.Scenes); err != nil {
+		return nil, fmt.Errorf("unmarshal scenes_json: %w", err)
+	}
+	if script.Scenes == nil {
+		script.Scenes = []model.ChatScene{}
+	}
+	if strings.TrimSpace(effectsRaw) != "" && strings.TrimSpace(effectsRaw) != "[]" {
+		if err := json.Unmarshal([]byte(effectsRaw), &script.Effects); err != nil {
+			return nil, fmt.Errorf("unmarshal effects_json: %w", err)
+		}
+	}
+	if err := json.Unmarshal([]byte(lyricsRaw), &script.Lyrics); err != nil {
+		return nil, fmt.Errorf("unmarshal lyrics_json: %w", err)
+	}
+	if script.Lyrics == nil {
+		script.Lyrics = []model.LyricLine{}
+	}
+
+	rows, err := s.db.Query(`
+		SELECT id, version, label, src, filename, style, bpm, note, duration_sec, created_at
+		FROM audio_versions
+		WHERE project_slug = ? AND episode_slug = ?
+		ORDER BY version ASC, created_at ASC
+	`, projectSlug, episodeSlug)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var versions []model.AudioVersion
+	for rows.Next() {
+		var av model.AudioVersion
+		var bpm sql.NullInt64
+		var dur sql.NullFloat64
+		if err := rows.Scan(
+			&av.ID, &av.Version, &av.Label, &av.Src,
+			&av.Filename, &av.Style, &bpm, &av.Note, &dur, &av.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		if bpm.Valid {
+			v := int(bpm.Int64)
+			av.BPM = &v
+		}
+		if dur.Valid {
+			v := dur.Float64
+			av.DurationSec = &v
+		}
+		versions = append(versions, av)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(versions) > 0 {
+		script.AudioVersions = versions
+	}
+
 	return &script, nil
 }
 
-// SetScript writes script.json for an episode, preserving the canonical episode slug.
+// SetScript writes an episode's full script to SQLite, preserving the canonical episode slug.
 func (s *Store) SetScript(ref string, script *model.EpisodeScript, validate bool) (*model.EpisodeSummary, *model.ValidationResult, error) {
 	resolved, err := s.ResolveEpisode(ref)
 	if err != nil {
@@ -482,14 +803,89 @@ func (s *Store) SetScript(ref string, script *model.EpisodeScript, validate bool
 			return nil, &res, fmt.Errorf("script validation failed (%d issue(s)): %w", len(res.Issues), ErrInvalid)
 		}
 	}
-	if err := writeJSONAtomic(resolved.ScriptPath, script); err != nil {
+
+	now := nowISO()
+	tx, err := s.db.Begin()
+	if err != nil {
 		return nil, nil, err
 	}
+	if err := upsertEpisodeTx(tx, resolved.ProjectSlug, resolved.EpisodeSlug, script, "", now); err != nil {
+		_ = tx.Rollback()
+		return nil, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+
 	summary, err := s.readEpisodeSummary(resolved.ProjectSlug, resolved.EpisodeSlug)
 	if err != nil {
 		return nil, nil, err
 	}
 	return summary, nil, nil
+}
+
+// SaveEpisodeAudioBytes saves uploaded audio bytes to episode assets/ and returns the relative src path.
+func (s *Store) SaveEpisodeAudioBytes(projectSlug, episodeSlug, ext string, version int, data []byte) (string, error) {
+	exists, err := s.episodeExists(projectSlug, episodeSlug)
+	if err != nil {
+		return "", err
+	}
+	if !exists {
+		return "", fmt.Errorf("episode %s/%s: %w", projectSlug, episodeSlug, ErrNotFound)
+	}
+	ext = strings.TrimPrefix(strings.ToLower(ext), ".")
+	if !allowedAudioExts[ext] {
+		return "", fmt.Errorf("unsupported audio format %q: %w", ext, ErrInvalid)
+	}
+	if len(data) == 0 {
+		return "", fmt.Errorf("audio file is empty: %w", ErrInvalid)
+	}
+	if len(data) > maxAudioBytes {
+		return "", fmt.Errorf("audio file exceeds 100MB limit: %w", ErrInvalid)
+	}
+	if version <= 0 {
+		version = 1
+	}
+
+	assetsDir := filepath.Join(s.EpisodeDir(projectSlug, episodeSlug), "assets")
+	if err := os.MkdirAll(assetsDir, 0o755); err != nil {
+		return "", err
+	}
+	shortID := randomHex(3)
+	storedFilename := fmt.Sprintf("music-v%d-%s.%s", version, shortID, ext)
+	if err := os.WriteFile(filepath.Join(assetsDir, storedFilename), data, 0o644); err != nil {
+		return "", err
+	}
+	return "assets/" + storedFilename, nil
+}
+
+// DeleteEpisodeAudioFile safely deletes an audio file under the episode's assets/ directory.
+func (s *Store) DeleteEpisodeAudioFile(projectSlug, episodeSlug, src string) error {
+	exists, err := s.episodeExists(projectSlug, episodeSlug)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return fmt.Errorf("episode %s/%s: %w", projectSlug, episodeSlug, ErrNotFound)
+	}
+	src = strings.TrimSpace(src)
+	if src == "" {
+		return fmt.Errorf("missing audio path: %w", ErrInvalid)
+	}
+	epDir := s.EpisodeDir(projectSlug, episodeSlug)
+	assetsDir, err := filepath.Abs(filepath.Join(epDir, "assets"))
+	if err != nil {
+		return err
+	}
+	targetAbs, err := filepath.Abs(filepath.Join(epDir, src))
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(targetAbs, assetsDir+string(filepath.Separator)) && targetAbs != assetsDir {
+		return fmt.Errorf("invalid audio file path %q: %w", src, ErrInvalid)
+	}
+	_ = os.Remove(targetAbs)
+	return nil
 }
 
 // AddAudioInput specifies parameters for AddAudio.
@@ -503,7 +899,7 @@ type AddAudioInput struct {
 	Activate    bool
 }
 
-// AddAudio copies an audio file into episode assets/ and appends an AudioVersion to script.json.
+// AddAudio copies an audio file into episode assets/ and appends an AudioVersion in SQLite.
 func (s *Store) AddAudio(ref string, in AddAudioInput) (*model.AudioVersion, error) {
 	resolved, err := s.ResolveEpisode(ref)
 	if err != nil {
@@ -585,7 +981,7 @@ func (s *Store) AddAudio(ref string, in AddAudioInput) (*model.AudioVersion, err
 		script.Audio = av.Src
 	}
 
-	if err := writeJSONAtomic(resolved.ScriptPath, script); err != nil {
+	if _, _, err := s.SetScript(resolved.String(), script, false); err != nil {
 		_ = os.Remove(dst)
 		return nil, err
 	}
@@ -621,13 +1017,13 @@ func (s *Store) UseAudio(ref, versionID string) (*model.EpisodeScript, error) {
 		script.Audio = matched.Src
 	}
 
-	if err := writeJSONAtomic(resolved.ScriptPath, script); err != nil {
+	if _, _, err := s.SetScript(resolved.String(), script, false); err != nil {
 		return nil, err
 	}
 	return script, nil
 }
 
-// DeleteAudio removes an AudioVersion from script.json and deletes its underlying file in assets/.
+// DeleteAudio removes an AudioVersion from SQLite and deletes its underlying file in assets/.
 func (s *Store) DeleteAudio(ref, versionID string) (*model.AudioVersion, error) {
 	resolved, err := s.ResolveEpisode(ref)
 	if err != nil {
@@ -657,17 +1053,12 @@ func (s *Store) DeleteAudio(ref, versionID string) (*model.AudioVersion, error) 
 		script.Audio = ""
 	}
 
-	// Safely delete file only if inside episode assets/ directory
-	if target.Src != "" {
-		assetsDir, _ := filepath.Abs(filepath.Join(resolved.EpisodeDir, "assets"))
-		targetAbs, _ := filepath.Abs(filepath.Join(resolved.EpisodeDir, target.Src))
-		if strings.HasPrefix(targetAbs, assetsDir+string(filepath.Separator)) {
-			_ = os.Remove(targetAbs)
-		}
+	if _, _, err := s.SetScript(resolved.String(), script, false); err != nil {
+		return nil, err
 	}
 
-	if err := writeJSONAtomic(resolved.ScriptPath, script); err != nil {
-		return nil, err
+	if target.Src != "" {
+		_ = s.DeleteEpisodeAudioFile(resolved.ProjectSlug, resolved.EpisodeSlug, target.Src)
 	}
 	return &target, nil
 }

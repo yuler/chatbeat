@@ -3,11 +3,10 @@ dist/
 .remotion/
 .DS_Store
 *.log
-
-# Local personal storage (keep only built-in demo & sfx tracked)
-storage/characters/
-storage/projects/*
-!storage/projects/demo/
-storage/projects/*/episodes/*/*.mp4
-storage/projects/*/episodes/*/.render-props.json
+storage/chatbeat.db
+storage/chatbeat.db-wal
+storage/chatbeat.db-shm
+storage/episodes/*/out.mp4
 storage/episodes/*/*.mp4
+storage/projects/*/episodes/*/out.mp4
+storage/projects/*/episodes/*/*.mp4

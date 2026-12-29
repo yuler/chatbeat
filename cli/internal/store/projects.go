@@ -1,148 +1,185 @@
 package store
 
 import (
-	"encoding/json"
+	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"chatbeat/cli/internal/model"
 )
 
-func (s *Store) readProjectMetaFile(projectSlug string) (*model.ProjectMeta, error) {
-	projectDir := s.ProjectDir(projectSlug)
-	info, err := os.Stat(projectDir)
-	if err != nil || !info.IsDir() {
-		return nil, fmt.Errorf("project %q: %w", projectSlug, ErrNotFound)
+func (s *Store) projectExists(projectSlug string) (bool, error) {
+	var exists int
+	err := s.db.QueryRow(`SELECT 1 FROM projects WHERE slug = ?`, projectSlug).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
 	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
 
-	metaPath := filepath.Join(projectDir, "project.json")
-	if data, err := os.ReadFile(metaPath); err == nil {
-		var parsed model.ProjectMeta
-		if json.Unmarshal(data, &parsed) == nil {
-			stat, _ := os.Stat(metaPath)
-			mtime := info.ModTime().UTC().Format("2006-01-02T15:04:05.000Z")
-			if stat != nil {
-				mtime = stat.ModTime().UTC().Format("2006-01-02T15:04:05.000Z")
-			}
-			theme := model.ThemeLight
-			if parsed.WechatTheme == model.ThemeDark {
-				theme = model.ThemeDark
-			}
-			name := parsed.Name
-			if name == "" {
-				name = projectSlug
-			}
-			createdAt := parsed.CreatedAt
-			if createdAt == "" {
-				createdAt = mtime
-			}
-			updatedAt := parsed.UpdatedAt
-			if updatedAt == "" {
-				updatedAt = mtime
-			}
-			charIDs := parsed.CharacterIDs
-			if charIDs == nil {
-				charIDs = []string{}
-			}
-			return &model.ProjectMeta{
-				Slug:         projectSlug,
-				Name:         name,
-				Description:  parsed.Description,
-				WechatTheme:  theme,
-				CharacterIDs: charIDs,
-				CreatedAt:    createdAt,
-				UpdatedAt:    updatedAt,
-			}, nil
+func (s *Store) uniqueProjectSlug(base, fallback string) (string, error) {
+	clean := Slugify(base, fallback)
+	exists, err := s.projectExists(clean)
+	if err != nil {
+		return "", err
+	}
+	if !exists {
+		return clean, nil
+	}
+	for i := 2; ; i++ {
+		candidate := fmt.Sprintf("%s-%d", clean, i)
+		exists, err := s.projectExists(candidate)
+		if err != nil {
+			return "", err
+		}
+		if !exists {
+			return candidate, nil
 		}
 	}
-
-	mtime := info.ModTime().UTC().Format("2006-01-02T15:04:05.000Z")
-	return &model.ProjectMeta{
-		Slug:         projectSlug,
-		Name:         projectSlug,
-		Description:  "",
-		WechatTheme:  model.ThemeLight,
-		CharacterIDs: []string{},
-		CreatedAt:    mtime,
-		UpdatedAt:    mtime,
-	}, nil
 }
 
-func (s *Store) writeProjectMetaFile(projectSlug string, meta *model.ProjectMeta) error {
-	metaPath := filepath.Join(s.ProjectDir(projectSlug), "project.json")
-	return writeJSONAtomic(metaPath, meta)
+func (s *Store) readProjectMeta(projectSlug string) (*model.ProjectMeta, error) {
+	var meta model.ProjectMeta
+	var theme string
+	err := s.db.QueryRow(`
+		SELECT slug, name, description, wechat_theme, created_at, updated_at
+		FROM projects
+		WHERE slug = ?
+	`, projectSlug).Scan(
+		&meta.Slug,
+		&meta.Name,
+		&meta.Description,
+		&theme,
+		&meta.CreatedAt,
+		&meta.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("project %q: %w", projectSlug, ErrNotFound)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if theme == string(model.ThemeDark) {
+		meta.WechatTheme = model.ThemeDark
+	} else {
+		meta.WechatTheme = model.ThemeLight
+	}
+
+	rows, err := s.db.Query(`
+		SELECT character_id
+		FROM project_characters
+		WHERE project_slug = ?
+		ORDER BY position ASC, character_id ASC
+	`, projectSlug)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	charIDs := make([]string, 0)
+	for rows.Next() {
+		var cid string
+		if err := rows.Scan(&cid); err != nil {
+			return nil, err
+		}
+		charIDs = append(charIDs, cid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	meta.CharacterIDs = charIDs
+	return &meta, nil
 }
 
-// GetProject returns a project with its episodes and valid linked character count.
+// GetProject returns a project with its episodes and linked character count.
 func (s *Store) GetProject(projectSlug string) (*model.ProjectWithEpisodes, error) {
-	meta, err := s.readProjectMetaFile(projectSlug)
+	meta, err := s.readProjectMeta(projectSlug)
 	if err != nil {
 		return nil, err
 	}
 
-	episodes := make([]model.EpisodeSummary, 0)
-	episodesDir := s.EpisodesDir(projectSlug)
-	if entries, err := os.ReadDir(episodesDir); err == nil {
-		for _, entry := range entries {
-			if !entry.IsDir() {
-				continue
-			}
-			if sum, err := s.readEpisodeSummary(projectSlug, entry.Name()); err == nil {
-				episodes = append(episodes, *sum)
-			}
-		}
+	episodes, err := s.listEpisodesForProject(projectSlug)
+	if err != nil {
+		return nil, err
 	}
-	sort.Slice(episodes, func(i, j int) bool {
-		return episodes[i].Slug < episodes[j].Slug
-	})
-
-	allChars := s.readGlobalCharacters()
-	validIDs := make(map[string]bool, len(allChars))
-	for _, c := range allChars {
-		validIDs[c.ID] = true
-	}
-	filteredIDs := make([]string, 0, len(meta.CharacterIDs))
-	for _, id := range meta.CharacterIDs {
-		if validIDs[id] {
-			filteredIDs = append(filteredIDs, id)
-		}
-	}
-	meta.CharacterIDs = filteredIDs
 
 	return &model.ProjectWithEpisodes{
 		ProjectMeta:    *meta,
 		Episodes:       episodes,
-		CharacterCount: len(filteredIDs),
+		CharacterCount: len(meta.CharacterIDs),
 	}, nil
+}
+
+func (s *Store) listEpisodesForProject(projectSlug string) ([]model.EpisodeSummary, error) {
+	rows, err := s.db.Query(`
+		SELECT slug, title, theme, duration_sec, scene_count, updated_at
+		FROM episodes
+		WHERE project_slug = ?
+		ORDER BY slug ASC
+	`, projectSlug)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	episodes := make([]model.EpisodeSummary, 0)
+	for rows.Next() {
+		var sum model.EpisodeSummary
+		var theme string
+		if err := rows.Scan(&sum.Slug, &sum.Title, &theme, &sum.DurationSec, &sum.SceneCount, &sum.UpdatedAt); err != nil {
+			return nil, err
+		}
+		sum.ProjectSlug = projectSlug
+		if theme == string(model.ThemeDark) {
+			sum.Theme = model.ThemeDark
+		} else {
+			sum.Theme = model.ThemeLight
+		}
+		sum.HasVideo = fileExists(filepath.Join(s.EpisodeDir(projectSlug, sum.Slug), "out.mp4"))
+		episodes = append(episodes, sum)
+	}
+	return episodes, rows.Err()
 }
 
 // ListProjects returns all projects sorted by createdAt ascending.
 func (s *Store) ListProjects() ([]model.ProjectWithEpisodes, error) {
-	projects := make([]model.ProjectWithEpisodes, 0)
-	entries, err := os.ReadDir(s.ProjectsDir())
+	rows, err := s.db.Query(`
+		SELECT slug
+		FROM projects
+		ORDER BY created_at ASC, slug ASC
+	`)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return projects, nil
-		}
 		return nil, err
 	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
+	var slugs []string
+	for rows.Next() {
+		var slug string
+		if err := rows.Scan(&slug); err != nil {
+			rows.Close()
+			return nil, err
 		}
-		if proj, err := s.GetProject(entry.Name()); err == nil {
-			projects = append(projects, *proj)
-		}
+		slugs = append(slugs, slug)
 	}
-	sort.Slice(projects, func(i, j int) bool {
-		if projects[i].CreatedAt != projects[j].CreatedAt {
-			return projects[i].CreatedAt < projects[j].CreatedAt
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+
+	projects := make([]model.ProjectWithEpisodes, 0, len(slugs))
+	for _, slug := range slugs {
+		proj, err := s.GetProject(slug)
+		if err != nil {
+			return nil, err
 		}
-		return projects[i].Slug < projects[j].Slug
-	})
+		projects = append(projects, *proj)
+	}
 	return projects, nil
 }
 
@@ -154,30 +191,33 @@ type CreateProjectInput struct {
 	WechatTheme model.ThemeMode
 }
 
-// CreateProject creates a new project folder and project.json.
+// CreateProject creates a new project record in SQLite and prepares its episodes directory.
 func (s *Store) CreateProject(in CreateProjectInput) (*model.ProjectWithEpisodes, error) {
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
 		return nil, fmt.Errorf("project name must not be empty: %w", ErrInvalid)
 	}
 
-	if err := os.MkdirAll(s.ProjectsDir(), 0o755); err != nil {
-		return nil, err
-	}
-
 	requestedSlug := strings.TrimSpace(in.Slug)
 	var projectSlug string
+	var err error
 	if requestedSlug != "" {
 		projectSlug = Slugify(requestedSlug, "project")
 	} else {
-		projectSlug = uniqueDirSlug(s.ProjectsDir(), name, "project")
+		projectSlug, err = s.uniqueProjectSlug(name, "project")
+		if err != nil {
+			return nil, err
+		}
 	}
 	if !SlugRegexp.MatchString(projectSlug) {
 		return nil, fmt.Errorf("invalid project slug %q: %w", projectSlug, ErrInvalid)
 	}
 
-	projectDir := s.ProjectDir(projectSlug)
-	if _, err := os.Stat(projectDir); err == nil {
+	exists, err := s.projectExists(projectSlug)
+	if err != nil {
+		return nil, err
+	}
+	if exists {
 		return nil, fmt.Errorf("project %q: %w", projectSlug, ErrConflict)
 	}
 
@@ -189,23 +229,15 @@ func (s *Store) CreateProject(in CreateProjectInput) (*model.ProjectWithEpisodes
 	}
 
 	now := nowISO()
-	meta := &model.ProjectMeta{
-		Slug:         projectSlug,
-		Name:         name,
-		Description:  strings.TrimSpace(in.Description),
-		WechatTheme:  theme,
-		CharacterIDs: []string{},
-		CreatedAt:    now,
-		UpdatedAt:    now,
-	}
-
-	if err := os.MkdirAll(s.EpisodesDir(projectSlug), 0o755); err != nil {
-		return nil, err
-	}
-	if err := s.writeProjectMetaFile(projectSlug, meta); err != nil {
+	_, err = s.db.Exec(`
+		INSERT INTO projects (slug, name, description, wechat_theme, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, projectSlug, name, strings.TrimSpace(in.Description), string(theme), now, now)
+	if err != nil {
 		return nil, err
 	}
 
+	_ = os.MkdirAll(s.EpisodesDir(projectSlug), 0o755)
 	return s.GetProject(projectSlug)
 }
 
@@ -218,7 +250,7 @@ type UpdateProjectInput struct {
 
 // UpdateProject modifies an existing project's metadata.
 func (s *Store) UpdateProject(projectSlug string, in UpdateProjectInput) (*model.ProjectWithEpisodes, error) {
-	existing, err := s.readProjectMetaFile(projectSlug)
+	existing, err := s.readProjectMeta(projectSlug)
 	if err != nil {
 		return nil, err
 	}
@@ -241,24 +273,34 @@ func (s *Store) UpdateProject(projectSlug string, in UpdateProjectInput) (*model
 	}
 	existing.UpdatedAt = nowISO()
 
-	if err := s.writeProjectMetaFile(projectSlug, existing); err != nil {
+	_, err = s.db.Exec(`
+		UPDATE projects
+		SET name = ?, description = ?, wechat_theme = ?, updated_at = ?
+		WHERE slug = ?
+	`, existing.Name, existing.Description, string(existing.WechatTheme), existing.UpdatedAt, projectSlug)
+	if err != nil {
 		return nil, err
 	}
 	return s.GetProject(projectSlug)
 }
 
-// DeleteProject removes the entire project directory.
+// DeleteProject removes the project from SQLite (cascading episodes & links) and removes its media directory.
 func (s *Store) DeleteProject(projectSlug string) error {
-	projectDir := s.ProjectDir(projectSlug)
-	if !dirExists(projectDir) {
+	res, err := s.db.Exec(`DELETE FROM projects WHERE slug = ?`, projectSlug)
+	if err != nil {
+		return err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
 		return fmt.Errorf("project %q: %w", projectSlug, ErrNotFound)
 	}
-	return os.RemoveAll(projectDir)
+	_ = os.RemoveAll(s.ProjectDir(projectSlug))
+	return nil
 }
 
-// GetProjectCast returns global characters linked to the project.
+// GetProjectCast returns global characters linked to the project in cast order.
 func (s *Store) GetProjectCast(projectSlug string) ([]model.CharacterWithUsage, error) {
-	meta, err := s.readProjectMetaFile(projectSlug)
+	meta, err := s.readProjectMeta(projectSlug)
 	if err != nil {
 		return nil, err
 	}
@@ -278,15 +320,25 @@ func (s *Store) GetProjectCast(projectSlug string) ([]model.CharacterWithUsage, 
 
 // SetProjectCast replaces the project's linked character IDs with validated global IDs.
 func (s *Store) SetProjectCast(projectSlug string, characterIDs []string) (*model.ProjectWithEpisodes, error) {
-	meta, err := s.readProjectMetaFile(projectSlug)
+	if _, err := s.readProjectMeta(projectSlug); err != nil {
+		return nil, err
+	}
+
+	valid := make(map[string]bool)
+	rows, err := s.db.Query(`SELECT id FROM characters`)
 	if err != nil {
 		return nil, err
 	}
-	all := s.readGlobalCharacters()
-	valid := make(map[string]bool, len(all))
-	for _, c := range all {
-		valid[c.ID] = true
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		valid[id] = true
 	}
+	rows.Close()
+
 	seen := make(map[string]bool)
 	nextIDs := make([]string, 0, len(characterIDs))
 	for _, id := range characterIDs {
@@ -302,17 +354,38 @@ func (s *Store) SetProjectCast(projectSlug string, characterIDs []string) (*mode
 			nextIDs = append(nextIDs, id)
 		}
 	}
-	meta.CharacterIDs = nextIDs
-	meta.UpdatedAt = nowISO()
-	if err := s.writeProjectMetaFile(projectSlug, meta); err != nil {
+
+	tx, err := s.db.Begin()
+	if err != nil {
 		return nil, err
 	}
+	if _, err := tx.Exec(`DELETE FROM project_characters WHERE project_slug = ?`, projectSlug); err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	for pos, cid := range nextIDs {
+		if _, err := tx.Exec(`
+			INSERT INTO project_characters (project_slug, character_id, position)
+			VALUES (?, ?, ?)
+		`, projectSlug, cid, pos); err != nil {
+			_ = tx.Rollback()
+			return nil, err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE projects SET updated_at = ? WHERE slug = ?`, nowISO(), projectSlug); err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+
 	return s.GetProject(projectSlug)
 }
 
 // AddProjectCast links one or more character IDs to the project.
 func (s *Store) AddProjectCast(projectSlug string, characterIDs []string) (*model.ProjectWithEpisodes, error) {
-	meta, err := s.readProjectMetaFile(projectSlug)
+	meta, err := s.readProjectMeta(projectSlug)
 	if err != nil {
 		return nil, err
 	}
@@ -323,7 +396,7 @@ func (s *Store) AddProjectCast(projectSlug string, characterIDs []string) (*mode
 
 // RemoveProjectCast unlinks one or more character IDs from the project.
 func (s *Store) RemoveProjectCast(projectSlug string, characterIDs []string) (*model.ProjectWithEpisodes, error) {
-	meta, err := s.readProjectMetaFile(projectSlug)
+	meta, err := s.readProjectMeta(projectSlug)
 	if err != nil {
 		return nil, err
 	}
@@ -337,10 +410,5 @@ func (s *Store) RemoveProjectCast(projectSlug string, characterIDs []string) (*m
 			nextIDs = append(nextIDs, id)
 		}
 	}
-	meta.CharacterIDs = nextIDs
-	meta.UpdatedAt = nowISO()
-	if err := s.writeProjectMetaFile(projectSlug, meta); err != nil {
-		return nil, err
-	}
-	return s.GetProject(projectSlug)
+	return s.SetProjectCast(projectSlug, nextIDs)
 }

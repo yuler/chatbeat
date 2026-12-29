@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"chatbeat/cli/internal/store"
 )
 
 func runCLI(t *testing.T, rootDir string, stdin string, isTTY bool, renderFn RenderRunner, args ...string) (int, string, string) {
@@ -89,8 +91,8 @@ func TestCLI_EndToEndAndConfirmationGuard(t *testing.T) {
 	// 7. episode render invokes injected runner
 	var renderedRef string
 	var renderedFPS int
-	mockRender := func(repoRoot, episodeRef string, fps int, stdout, stderr io.Writer) error {
-		renderedRef = episodeRef
+	mockRender := func(st *store.Store, ref *store.EpisodeRef, fps int, stdout, stderr io.Writer) error {
+		renderedRef = ref.String()
 		renderedFPS = fps
 		return nil
 	}
