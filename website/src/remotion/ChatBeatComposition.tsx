@@ -14,16 +14,21 @@ import {
   getActiveLyric,
   getSceneIndexAtTime,
   getSortedScenes,
+  normalizeSceneTransition,
+  resolveLyricStyles,
   resolveParticipants,
   resolveSceneTransitions,
   type Character,
+  type ChatMessage,
+  type ChatScene,
   type EpisodeScript,
+  type Participant,
   type ResolvedSceneTransition,
 } from "@chatbeat/shared";
 import { evaluateCameraEffects } from "./effects";
 import { LyricOverlay } from "./LyricOverlay";
 import { StatusBar } from "./StatusBar";
-import { WECHAT_THEMES } from "./theme";
+import { WECHAT_FONT_STACK, WECHAT_THEMES } from "./theme";
 import { WeChatSceneView } from "./WeChatSceneView";
 
 export interface ChatBeatCompositionProps {
@@ -40,25 +45,76 @@ export interface ChatBeatCompositionProps {
 
 function getTransitionDurationSec(mode: ResolvedSceneTransition): number {
   switch (mode) {
-    case "flip":
-      return 0.5;
+    case "notif-drop":
+      return 0.64;
     case "slide-up":
-      return 0.46;
-    case "zoom-in":
-      return 0.38;
+      return 0.4;
     case "slide-left":
     case "slide-right":
-      return 0.42;
-    case "fade":
       return 0.36;
+    case "snap-cut":
+      return 0.24;
+    case "fade":
+      return 0.32;
     case "none":
       return 0;
+    default:
+      return 0.36;
   }
+}
+
+function summarizeNotifPreview(
+  scene: ChatScene,
+  participants: Record<string, Participant>,
+): { senderName: string; preview: string; avatar?: Participant } {
+  const firstActionable: ChatMessage | undefined = scene.messages.find(
+    (m) => m.type !== "time-divider" && m.type !== "recall",
+  );
+
+  let avatar: Participant | undefined;
+  let senderPrefix = "";
+  if (firstActionable && "senderId" in firstActionable) {
+    const p = participants[firstActionable.senderId];
+    if (p) {
+      avatar = p;
+      if (scene.isGroup && p.name) {
+        senderPrefix = `${p.name}: `;
+      }
+    }
+  }
+
+  let body = "发来一条新消息";
+  if (firstActionable) {
+    switch (firstActionable.type) {
+      case "text":
+        body = firstActionable.text;
+        break;
+      case "image":
+        body = firstActionable.caption
+          ? `[图片] ${firstActionable.caption}`
+          : "[图片]";
+        break;
+      case "voice":
+        body = `[语音] ${Math.round(firstActionable.durationSec)}"`;
+        break;
+      case "red-packet":
+        body = `[微信红包] ${firstActionable.title}`;
+        break;
+      case "transfer":
+        body = `[转账] ¥${firstActionable.amount}`;
+        break;
+    }
+  }
+
+  return {
+    senderName: scene.title,
+    preview: `${senderPrefix}${body}`,
+    avatar,
+  };
 }
 
 export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
   script,
-  projectSlug = "demo",
   characters,
   charactersBaseUrl,
   episodeBaseUrl,
@@ -78,13 +134,15 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
   );
   const scenes = getSortedScenes(script);
   const resolvedTransitions = resolveSceneTransitions(scenes, script.slug);
+  const resolvedLyricStyles = resolveLyricStyles(script.lyrics, script.slug);
   const activeIdx = getSceneIndexAtTime(scenes, timeSec);
   const activeScene = scenes[activeIdx];
   const prevScene = activeIdx > 0 ? scenes[activeIdx - 1] : null;
 
-  const activeTransition: ResolvedSceneTransition = activeScene
+  const rawTransition: ResolvedSceneTransition = activeScene
     ? (resolvedTransitions[activeScene.id] ?? "slide-left")
     : "none";
+  const activeTransition = normalizeSceneTransition(rawTransition);
   const transitionDur = getTransitionDurationSec(activeTransition);
 
   // Scene transition progress
@@ -100,9 +158,12 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
     ? Math.max(0, Math.min(1, sceneElapsed / transitionDur))
     : 1;
 
-  // Evaluate 5 polished cinematic camera effects
+  // Evaluate restrained camera effects
   const activeEffects = getActiveEffects(script.effects, timeSec);
   const activeLyric = getActiveLyric(script.lyrics, timeSec);
+  const activeLyricStyle = activeLyric
+    ? (resolvedLyricStyles[activeLyric.id] ?? "slam")
+    : "slam";
   const bpm = script.musicPrompt?.bpm ?? 120;
   const fx = evaluateCameraEffects(activeEffects, frame, bpm);
 
@@ -112,7 +173,7 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
       : `${assetBaseUrl}/${script.audio}`
     : null;
 
-  // Collect SFX trigger frames for send/receive message bubbles (transitions stay silent)
+  // Collect SFX trigger frames for send/receive message bubbles
   const sfxEvents: Array<{
     frame: number;
     isSelf: boolean;
@@ -154,17 +215,22 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
     prevOnTop?: boolean;
     prevScrimOpacity: number;
     currShadeOpacity: number;
-    currSheenOpacity: number;
-    transitionFlashOpacity: number;
+    notifBanner: {
+      visible: boolean;
+      translateY: number;
+      scale: number;
+      opacity: number;
+    };
   } => {
+    const hiddenNotif = { visible: false, translateY: -220, scale: 1, opacity: 0 };
+
     if (!inTransition) {
       return {
         prevStyle: { display: "none" },
         currStyle: {},
         prevScrimOpacity: 0,
         currShadeOpacity: 0,
-        currSheenOpacity: 0,
-        transitionFlashOpacity: 0,
+        notifBanner: hiddenNotif,
       };
     }
 
@@ -175,168 +241,151 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
         currStyle: { opacity: t },
         prevScrimOpacity: 0,
         currShadeOpacity: 0,
-        currSheenOpacity: 0,
-        transitionFlashOpacity: 0,
+        notifBanner: hiddenNotif,
       };
     }
 
     if (activeTransition === "slide-right") {
-      // Legacy iOS pop-back transition
-      const t = Easing.bezier(0.22, 1, 0.36, 1)(rawT);
+      // iOS pop-back transition
+      const t = Easing.bezier(0.25, 0.9, 0.25, 1)(rawT);
       return {
         prevOnTop: true,
         prevStyle: {
           transform: `translateX(${t * 100}%)`,
-          boxShadow: "-28px 0 70px rgba(0,0,0,0.26)",
+          boxShadow: "-24px 0 60px rgba(0,0,0,0.22)",
         },
         currStyle: {
-          transform: `translateX(${(t - 1) * 28}%) scale(${0.97 + t * 0.03})`,
+          transform: `translateX(${(t - 1) * 22}%) scale(${0.98 + t * 0.02})`,
         },
         prevScrimOpacity: 0,
-        currShadeOpacity: (1 - t) * 0.22,
-        currSheenOpacity: 0,
-        transitionFlashOpacity: 0,
+        currShadeOpacity: (1 - t) * 0.16,
+        notifBanner: hiddenNotif,
       };
     }
 
     if (activeTransition === "slide-up") {
-      // 4. iOS 抽屉上滑: modal sheet push-up with rounded sinking background card
-      const t = Easing.bezier(0.2, 0.96, 0.3, 1)(rawT);
-      const radius = (1 - t) * 48;
+      // 4. iOS 丝滑上滑抽屉: refined modal sheet push-up with gentle background recede
+      const t = Easing.bezier(0.22, 0.96, 0.32, 1)(rawT);
+      const radius = (1 - t) * 36;
       return {
         prevStyle: {
-          transform: `translateY(${t * 22}px) scale(${1 - t * 0.075})`,
-          borderRadius: `${t * 44}px`,
+          transform: `translateY(${t * 14}px) scale(${1 - t * 0.05})`,
+          borderRadius: `${t * 32}px`,
           overflow: "hidden",
         },
         currStyle: {
           transform: `translateY(${(1 - t) * 100}%)`,
-          boxShadow: "0 -28px 80px rgba(0,0,0,0.34)",
+          boxShadow: "0 -22px 64px rgba(0,0,0,0.26)",
           borderTopLeftRadius: `${radius}px`,
           borderTopRightRadius: `${radius}px`,
           overflow: "hidden",
         },
-        prevScrimOpacity: t * 0.34,
+        prevScrimOpacity: t * 0.24,
         currShadeOpacity: 0,
-        currSheenOpacity: 0,
-        transitionFlashOpacity: 0,
+        notifBanner: hiddenNotif,
       };
     }
 
-    if (activeTransition === "zoom-in") {
-      // 3. 镜头闪切推拉: cinematic push-cut with soft light-bloom bridge + elastic settle
-      const t = Easing.bezier(0.16, 1, 0.3, 1)(rawT);
-      const prevOpacity = interpolate(rawT, [0, 0.52], [1, 0], {
+    if (activeTransition === "snap-cut") {
+      // 3. 干脆微缩放闪切: ultra-crisp 0.24s short-video cut, zero white flash
+      const prevOpacity = interpolate(rawT, [0, 0.42], [1, 0], {
         extrapolateLeft: "clamp",
         extrapolateRight: "clamp",
       });
-      const currOpacity = interpolate(rawT, [0.16, 0.56], [0, 1], {
+      const prevScale = interpolate(rawT, [0, 0.45], [1, 1.035], {
+        easing: Easing.out(Easing.quad),
         extrapolateLeft: "clamp",
         extrapolateRight: "clamp",
       });
-      const currScale =
-        rawT < 0.72
-          ? interpolate(rawT, [0, 0.72], [0.85, 1.015], {
-              easing: Easing.out(Easing.cubic),
-              extrapolateLeft: "clamp",
-              extrapolateRight: "clamp",
-            })
-          : interpolate(rawT, [0.72, 1], [1.015, 1], {
-              easing: Easing.inOut(Easing.quad),
-              extrapolateLeft: "clamp",
-              extrapolateRight: "clamp",
-            });
-      const flashBridge =
-        rawT < 0.32
-          ? interpolate(rawT, [0, 0.32], [0, 0.42])
-          : interpolate(rawT, [0.32, 0.84], [0.42, 0], {
-              easing: Easing.out(Easing.quad),
-              extrapolateRight: "clamp",
-            });
+      const currT = interpolate(rawT, [0.08, 1], [0, 1], {
+        easing: Easing.bezier(0.18, 0.95, 0.3, 1),
+        extrapolateLeft: "clamp",
+        extrapolateRight: "clamp",
+      });
+      const currOpacity = interpolate(rawT, [0.08, 0.38], [0, 1], {
+        extrapolateLeft: "clamp",
+        extrapolateRight: "clamp",
+      });
 
       return {
         prevStyle: {
-          transform: `scale(${1 + t * 0.18})`,
+          transform: `scale(${prevScale.toFixed(4)})`,
           opacity: prevOpacity,
-          filter: `brightness(${(1 + t * 0.25).toFixed(3)})`,
         },
         currStyle: {
-          transform: `scale(${currScale})`,
+          transform: `scale(${(0.95 + currT * 0.05).toFixed(4)})`,
           opacity: currOpacity,
         },
         prevScrimOpacity: 0,
         currShadeOpacity: 0,
-        currSheenOpacity: 0,
-        transitionFlashOpacity: Math.max(0, flashBridge),
+        notifBanner: hiddenNotif,
       };
     }
 
-    if (activeTransition === "flip") {
-      // 2. 3D 光影翻页: perspective Y-axis card flip with dynamic lighting & specular sheen
-      const t = Easing.inOut(Easing.cubic)(rawT);
-      const showingCurr = t >= 0.5;
-      const prevAngle = interpolate(t, [0, 0.5], [0, -90], {
+    if (activeTransition === "notif-drop") {
+      // 2. 微信顶部消息横幅切入: authentic top WeChat notification drop -> tap -> crisp slide-in
+      const dropT = interpolate(rawT, [0, 0.26], [0, 1], {
+        easing: Easing.bezier(0.16, 1, 0.3, 1),
         extrapolateLeft: "clamp",
         extrapolateRight: "clamp",
       });
-      const currAngle = interpolate(t, [0.5, 1], [90, 0], {
-        extrapolateLeft: "clamp",
-        extrapolateRight: "clamp",
-      });
-      const flipScale = 1 - Math.sin(t * Math.PI) * 0.095;
-      const prevShadow = interpolate(t, [0, 0.5], [0, 0.36], {
-        extrapolateLeft: "clamp",
-        extrapolateRight: "clamp",
-      });
-      const currShadow = interpolate(t, [0.5, 1], [0.32, 0], {
-        extrapolateLeft: "clamp",
-        extrapolateRight: "clamp",
-      });
-      const sheen =
-        t >= 0.5
-          ? Math.sin(interpolate(t, [0.5, 1], [0, Math.PI])) * 0.18
+      // Subtle "tap press" dip before switching
+      const tapDip =
+        rawT >= 0.4 && rawT <= 0.56
+          ? Math.sin(((rawT - 0.4) / 0.16) * Math.PI) * 0.035
           : 0;
+      const dismissT = interpolate(rawT, [0.54, 0.78], [0, 1], {
+        easing: Easing.in(Easing.cubic),
+        extrapolateLeft: "clamp",
+        extrapolateRight: "clamp",
+      });
+      const bannerY =
+        interpolate(dropT, [0, 1], [-220, 0]) -
+        interpolate(dismissT, [0, 1], [0, 220]);
+      const bannerOpacity = Math.min(1, dropT * 2.2) * (1 - dismissT);
+
+      // Phase 2: crisp iOS push into the new chat
+      const pushT = interpolate(rawT, [0.52, 1], [0, 1], {
+        easing: Easing.bezier(0.22, 1, 0.36, 1),
+        extrapolateLeft: "clamp",
+        extrapolateRight: "clamp",
+      });
 
       return {
-        prevStyle: showingCurr
-          ? { display: "none" }
-          : {
-              transform: `scale(${flipScale}) rotateY(${prevAngle}deg)`,
-              backfaceVisibility: "hidden",
-              borderRadius: `${Math.sin(t * Math.PI) * 28}px`,
-              overflow: "hidden",
-              boxShadow: "0 28px 90px rgba(0,0,0,0.28)",
-            },
-        currStyle: showingCurr
-          ? {
-              transform: `scale(${flipScale}) rotateY(${currAngle}deg)`,
-              backfaceVisibility: "hidden",
-              borderRadius: `${Math.sin(t * Math.PI) * 28}px`,
-              overflow: "hidden",
-              boxShadow: "0 28px 90px rgba(0,0,0,0.28)",
-            }
-          : { display: "none" },
-        prevScrimOpacity: prevShadow,
-        currShadeOpacity: currShadow,
-        currSheenOpacity: sheen,
-        transitionFlashOpacity: 0,
+        prevStyle: {
+          transform: `translateX(${(-pushT * 22).toFixed(2)}%) scale(${(1 - pushT * 0.025).toFixed(4)})`,
+        },
+        currStyle:
+          rawT < 0.52
+            ? { display: "none" }
+            : {
+                transform: `translateX(${((1 - pushT) * 100).toFixed(2)}%)`,
+                boxShadow: "-24px 0 60px rgba(0,0,0,0.22)",
+              },
+        prevScrimOpacity: pushT * 0.18,
+        currShadeOpacity: 0,
+        notifBanner: {
+          visible: bannerOpacity > 0.01,
+          translateY: bannerY,
+          scale: 1 - tapDip,
+          opacity: bannerOpacity,
+        },
       };
     }
 
-    // 1. 微信原生推拉 (slide-left): iOS push with parallax retreat + shadow + scrim
-    const t = Easing.bezier(0.22, 1, 0.36, 1)(rawT);
+    // 1. 微信丝滑推拉 (slide-left): silky iOS WeChat push with subtle parallax & shadow
+    const t = Easing.bezier(0.25, 0.9, 0.25, 1)(rawT);
     return {
       prevStyle: {
-        transform: `translateX(${-t * 28}%) scale(${1 - t * 0.03})`,
+        transform: `translateX(${(-t * 22).toFixed(2)}%) scale(${(1 - t * 0.02).toFixed(4)})`,
       },
       currStyle: {
-        transform: `translateX(${(1 - t) * 100}%)`,
-        boxShadow: "-28px 0 70px rgba(0,0,0,0.28)",
+        transform: `translateX(${((1 - t) * 100).toFixed(2)}%)`,
+        boxShadow: "-24px 0 60px rgba(0,0,0,0.22)",
       },
-      prevScrimOpacity: t * 0.24,
+      prevScrimOpacity: t * 0.18,
       currShadeOpacity: 0,
-      currSheenOpacity: 0,
-      transitionFlashOpacity: 0,
+      notifBanner: hiddenNotif,
     };
   };
 
@@ -346,9 +395,13 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
     prevOnTop,
     prevScrimOpacity,
     currShadeOpacity,
-    currSheenOpacity,
-    transitionFlashOpacity,
+    notifBanner,
   } = getSceneTransforms();
+
+  const notifInfo =
+    notifBanner.visible && activeScene
+      ? summarizeNotifPreview(activeScene, participants)
+      : null;
 
   const hasCameraTransform =
     Math.abs(fx.tx) > 0.01 ||
@@ -422,16 +475,6 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
           }}
         />
       )}
-      {currSheenOpacity > 0.005 && (
-        <div
-          style={{
-            position: "absolute",
-            inset: 0,
-            background: `linear-gradient(115deg, transparent 20%, rgba(255,255,255,${currSheenOpacity.toFixed(3)}) 50%, transparent 80%)`,
-            pointerEvents: "none",
-          }}
-        />
-      )}
     </div>
   );
 
@@ -455,7 +498,7 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
         </Sequence>
       ))}
 
-      {/* Main animated phone container (driven by script.effects) */}
+      {/* Main animated phone container (driven by restrained script.effects) */}
       <div
         style={{
           width: "100%",
@@ -470,21 +513,20 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
           filter: cameraFilter,
         }}
       >
-        {/* Fixed iOS Status Bar (stays anchored while chat page transitions underneath) */}
+        {/* Fixed iOS Status Bar */}
         <StatusBar
           timeText={activeScene?.statusTime}
           battery={activeScene?.battery}
           palette={palette}
         />
 
-        {/* Full WeChat page stage (NavBar + Chat feed + Bottom Input Bar move together) */}
+        {/* Full WeChat page stage */}
         <div
           style={{
             flex: 1,
             position: "relative",
             overflow: "hidden",
             backgroundColor: script.theme === "dark" ? "#050505" : "#141414",
-            perspective: activeTransition === "flip" ? 2200 : undefined,
           }}
         >
           {prevOnTop ? (
@@ -499,8 +541,118 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
             </>
           )}
 
-          {/* Real-time horizontal glitch tear slices (clones active scene in narrow clipped bands) */}
-          {fx.glitchStrength > 0.04 &&
+          {/* Authentic iOS WeChat Notification Banner for `notif-drop` transition */}
+          {notifBanner.visible && notifInfo && (
+            <div
+              style={{
+                position: "absolute",
+                top: 22,
+                left: 28,
+                right: 28,
+                zIndex: 12,
+                pointerEvents: "none",
+                opacity: notifBanner.opacity,
+                transform: `translateY(${notifBanner.translateY.toFixed(1)}px) scale(${notifBanner.scale.toFixed(4)})`,
+                transformOrigin: "center top",
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 24,
+                  padding: "24px 28px",
+                  borderRadius: 34,
+                  backgroundColor:
+                    script.theme === "dark"
+                      ? "rgba(38, 38, 42, 0.94)"
+                      : "rgba(255, 255, 255, 0.95)",
+                  boxShadow:
+                    "0 18px 46px rgba(0, 0, 0, 0.22), 0 2px 8px rgba(0, 0, 0, 0.08)",
+                  border:
+                    script.theme === "dark"
+                      ? "1.5px solid rgba(255, 255, 255, 0.12)"
+                      : "1.5px solid rgba(0, 0, 0, 0.06)",
+                  fontFamily: WECHAT_FONT_STACK,
+                }}
+              >
+                {/* WeChat green icon badge */}
+                <div
+                  style={{
+                    width: 82,
+                    height: 82,
+                    borderRadius: 20,
+                    backgroundColor: "#07C160",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    flexShrink: 0,
+                    color: "#FFFFFF",
+                    fontSize: 38,
+                    fontWeight: 800,
+                  }}
+                >
+                  微信
+                </div>
+
+                {/* Notification text */}
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "baseline",
+                      justifyContent: "space-between",
+                      gap: 12,
+                      marginBottom: 6,
+                    }}
+                  >
+                    <span
+                      style={{
+                        fontSize: 34,
+                        fontWeight: 700,
+                        color: script.theme === "dark" ? "#F5F5F5" : "#111111",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {notifInfo.senderName}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: 26,
+                        color:
+                          script.theme === "dark"
+                            ? "rgba(255,255,255,0.48)"
+                            : "rgba(0,0,0,0.42)",
+                        flexShrink: 0,
+                      }}
+                    >
+                      现在
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      fontSize: 31,
+                      lineHeight: 1.3,
+                      color:
+                        script.theme === "dark"
+                          ? "rgba(255,255,255,0.82)"
+                          : "rgba(0,0,0,0.72)",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {notifInfo.preview}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Brief horizontal glitch tear slices */}
+          {fx.glitchStrength > 0.05 &&
             activeScene &&
             fx.glitchSlices.map((slice, i) => (
               <div
@@ -515,8 +667,8 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
                   opacity: slice.opacity,
                   filter:
                     slice.tint === "cyan"
-                      ? "drop-shadow(-6px 0 0 rgba(0, 240, 255, 0.72)) saturate(1.35)"
-                      : "drop-shadow(6px 0 0 rgba(255, 0, 96, 0.72)) saturate(1.35)",
+                      ? "drop-shadow(-4px 0 0 rgba(0, 240, 255, 0.55))"
+                      : "drop-shadow(4px 0 0 rgba(255, 0, 96, 0.55))",
                 }}
               >
                 <WeChatSceneView
@@ -527,123 +679,73 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
                 />
               </div>
             ))}
-
-          {/* Zoom-in transition light-flash bridge */}
-          {transitionFlashOpacity > 0.005 && (
-            <div
-              style={{
-                position: "absolute",
-                inset: 0,
-                zIndex: 10,
-                pointerEvents: "none",
-                background: `radial-gradient(circle at 50% 48%, rgba(255,255,255,${transitionFlashOpacity.toFixed(3)}) 0%, rgba(255,255,255,${(transitionFlashOpacity * 0.55).toFixed(3)}) 65%, rgba(255,255,255,${(transitionFlashOpacity * 0.35).toFixed(3)}) 100%)`,
-              }}
-            />
-          )}
         </div>
       </div>
 
-      {/* 1. Impact Shake chromatic edge dispersion + shock ring + flash */}
-      {fx.impactChromaticPx > 0.5 && (
-        <div
-          style={{
-            position: "absolute",
-            inset: 0,
-            pointerEvents: "none",
-            boxShadow: `inset ${Math.round(fx.impactChromaticPx)}px 0 28px rgba(255, 36, 92, ${(Math.min(0.32, fx.impactChromaticPx * 0.018)).toFixed(3)}), inset ${Math.round(-fx.impactChromaticPx)}px 0 28px rgba(0, 224, 255, ${(Math.min(0.32, fx.impactChromaticPx * 0.018)).toFixed(3)})`,
-          }}
-        />
-      )}
-
-      {fx.impactRingProgress > 0.01 && fx.impactRingProgress < 0.99 && (
-        <div
-          style={{
-            position: "absolute",
-            inset: 0,
-            pointerEvents: "none",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            overflow: "hidden",
-          }}
-        >
-          <div
-            style={{
-              width: `${Math.round(28 + fx.impactRingProgress * 155)}%`,
-              aspectRatio: "1 / 1",
-              borderRadius: "50%",
-              border: `${Math.max(4, Math.round(26 * (1 - fx.impactRingProgress)))}px solid rgba(255, 255, 255, ${(0.38 * (1 - fx.impactRingProgress)).toFixed(3)})`,
-              boxShadow: `0 0 60px rgba(255, 255, 255, ${(0.28 * (1 - fx.impactRingProgress)).toFixed(3)})`,
-            }}
-          />
-        </div>
-      )}
-
+      {/* 1. Brief subtle impact flash */}
       {fx.impactFlashOpacity > 0.01 && (
         <div
           style={{
             position: "absolute",
             inset: 0,
             pointerEvents: "none",
-            background: `radial-gradient(circle at 50% 46%, rgba(255,255,255,${fx.impactFlashOpacity.toFixed(3)}) 0%, rgba(255,255,255,${(fx.impactFlashOpacity * 0.72).toFixed(3)}) 68%, rgba(255,255,255,${(fx.impactFlashOpacity * 0.45).toFixed(3)}) 100%)`,
+            backgroundColor: `rgba(255, 255, 255, ${fx.impactFlashOpacity.toFixed(3)})`,
           }}
         />
       )}
 
-      {/* 2. Zoom-punch cinematic focus vignette */}
+      {/* 2. Zoom-punch subtle focus vignette */}
       {fx.focusVignetteOpacity > 0.01 && (
         <div
           style={{
             position: "absolute",
             inset: 0,
             pointerEvents: "none",
-            background: `radial-gradient(ellipse at 50% 48%, transparent 48%, rgba(0, 0, 0, ${(fx.focusVignetteOpacity * 0.55).toFixed(3)}) 82%, rgba(0, 0, 0, ${fx.focusVignetteOpacity.toFixed(3)}) 100%)`,
+            background: `radial-gradient(ellipse at 50% 48%, transparent 54%, rgba(0, 0, 0, ${(fx.focusVignetteOpacity * 0.5).toFixed(3)}) 84%, rgba(0, 0, 0, ${fx.focusVignetteOpacity.toFixed(3)}) 100%)`,
           }}
         />
       )}
 
-      {/* 3. Heartbeat deep crimson radial vignette + pulse */}
+      {/* 3. Heartbeat soft crimson vignette */}
       {fx.heartbeatVignetteOpacity > 0.01 && (
         <div
           style={{
             position: "absolute",
             inset: 0,
             pointerEvents: "none",
-            background: `radial-gradient(ellipse at 50% 48%, transparent 44%, rgba(185, 16, 44, ${(fx.heartbeatVignetteOpacity * 0.48).toFixed(3)}) 78%, rgba(110, 6, 24, ${fx.heartbeatVignetteOpacity.toFixed(3)}) 100%)`,
-            boxShadow: `inset 0 0 ${Math.round(90 + fx.heartbeatPulse * 70)}px rgba(255, 42, 78, ${(fx.heartbeatVignetteOpacity * 0.52).toFixed(3)})`,
+            background: `radial-gradient(ellipse at 50% 48%, transparent 50%, rgba(185, 16, 44, ${(fx.heartbeatVignetteOpacity * 0.45).toFixed(3)}) 82%, rgba(110, 6, 24, ${fx.heartbeatVignetteOpacity.toFixed(3)}) 100%)`,
           }}
         />
       )}
 
-      {/* 4. Glitch scanlines + RGB chromatic frame edges */}
-      {fx.glitchStrength > 0.04 && (
+      {/* 4. Brief glitch scanlines */}
+      {fx.glitchStrength > 0.05 && (
         <div
           style={{
             position: "absolute",
             inset: 0,
             pointerEvents: "none",
-            boxShadow: `inset ${Math.round(14 * fx.glitchStrength)}px 0 0 rgba(255, 0, 96, ${(0.28 * fx.glitchStrength).toFixed(3)}), inset ${Math.round(-14 * fx.glitchStrength)}px 0 0 rgba(0, 240, 255, ${(0.28 * fx.glitchStrength).toFixed(3)})`,
-            backgroundImage: `repeating-linear-gradient(0deg, rgba(255,255,255,${(0.065 * fx.glitchStrength).toFixed(3)}) 0px, rgba(255,255,255,${(0.065 * fx.glitchStrength).toFixed(3)}) 2px, transparent 2px, transparent 8px)`,
+            backgroundImage: `repeating-linear-gradient(0deg, rgba(255,255,255,${(0.045 * fx.glitchStrength).toFixed(3)}) 0px, rgba(255,255,255,${(0.045 * fx.glitchStrength).toFixed(3)}) 2px, transparent 2px, transparent 8px)`,
           }}
         />
       )}
 
-      {/* 5. Beat-pulse rhythmic ambient rim glow */}
+      {/* 5. Beat-pulse gentle ambient rim glow */}
       {fx.beatGlowOpacity > 0.01 && (
         <div
           style={{
             position: "absolute",
             inset: 0,
             pointerEvents: "none",
-            background: `radial-gradient(ellipse at 50% 50%, transparent 56%, rgba(7, 193, 96, ${(fx.beatGlowOpacity * 0.45).toFixed(3)}) 88%, rgba(16, 224, 152, ${fx.beatGlowOpacity.toFixed(3)}) 100%)`,
-            boxShadow: `inset 0 0 ${Math.round(80 + fx.beatKick * 55)}px rgba(7, 193, 96, ${(fx.beatGlowOpacity * 0.72).toFixed(3)})`,
+            background: `radial-gradient(ellipse at 50% 50%, transparent 62%, rgba(7, 193, 96, ${(fx.beatGlowOpacity * 0.42).toFixed(3)}) 90%, rgba(16, 224, 152, ${fx.beatGlowOpacity.toFixed(3)}) 100%)`,
           }}
         />
       )}
 
-      {/* 6. Rhythmic on-screen lyric overlay (anchored above bottom WeChat input bar) */}
+      {/* 6. Floating kinetic lyric overlay (mid-lower, stroke + hard shadow, no background scrim) */}
       <LyricOverlay
         lyric={activeLyric}
+        style={activeLyricStyle}
         timeSec={timeSec}
         fps={fps}
         bpm={bpm}

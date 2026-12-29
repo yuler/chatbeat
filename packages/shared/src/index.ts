@@ -9,6 +9,7 @@ import type {
   EpisodeScript,
   FeaturedCameraEffectType,
   FeaturedSceneTransition,
+  LyricAnimationStyle,
   LyricLine,
   Participant,
   SceneTransition,
@@ -16,9 +17,16 @@ import type {
 
 export const FEATURED_SCENE_TRANSITIONS: readonly FeaturedSceneTransition[] = [
   "slide-left",
-  "flip",
-  "zoom-in",
+  "notif-drop",
+  "snap-cut",
   "slide-up",
+];
+
+export const FEATURED_LYRIC_STYLES: readonly LyricAnimationStyle[] = [
+  "slam",
+  "double",
+  "pop-word",
+  "kinetic-slide",
 ];
 
 export const FEATURED_CAMERA_EFFECTS: readonly FeaturedCameraEffectType[] = [
@@ -37,11 +45,11 @@ export function normalizeCameraEffectType(
 }
 
 export const DEFAULT_EFFECT_DURATIONS: Record<FeaturedCameraEffectType, number> = {
-  shake: 1.4,
-  "zoom-punch": 2.2,
-  heartbeat: 3.0,
-  glitch: 3.0,
-  "beat-pulse": 3.0,
+  shake: 0.36,
+  "zoom-punch": 1.8,
+  heartbeat: 2.4,
+  glitch: 0.38,
+  "beat-pulse": 2.4,
 };
 
 function hashString32(input: string): number {
@@ -54,6 +62,58 @@ function hashString32(input: string): number {
 }
 
 export type ResolvedSceneTransition = Exclude<SceneTransition, "random">;
+
+/**
+ * Smoothly maps legacy flashy transitions ("flip", "zoom-in") to their modern
+ * polished counterparts ("notif-drop", "snap-cut") at render time.
+ */
+export function normalizeSceneTransition(
+  mode: ResolvedSceneTransition,
+): ResolvedSceneTransition {
+  if (mode === "flip") return "notif-drop";
+  if (mode === "zoom-in") return "snap-cut";
+  return mode;
+}
+
+/**
+ * Deterministically resolves the kinetic animation style for every lyric line.
+ * - Explicit `line.style` (other than "auto") is always respected.
+ * - Auto mode weights candidates by `intensity` and avoids repeating the previous line's style.
+ */
+export function resolveLyricStyles(
+  lyrics: LyricLine[],
+  episodeSlug = "",
+): Record<string, LyricAnimationStyle> {
+  const result: Record<string, LyricAnimationStyle> = {};
+  let prevStyle: LyricAnimationStyle | null = null;
+
+  for (let i = 0; i < lyrics.length; i++) {
+    const line = lyrics[i];
+    let resolved: LyricAnimationStyle;
+
+    if (line.style && line.style !== "auto") {
+      resolved = line.style;
+    } else {
+      const intensity = line.intensity ?? "normal";
+      const basePool: readonly LyricAnimationStyle[] =
+        intensity === "drop"
+          ? ["double", "slam", "pop-word"]
+          : intensity === "chorus"
+            ? ["slam", "double", "pop-word", "kinetic-slide"]
+            : ["kinetic-slide", "pop-word", "slam", "double"];
+
+      const candidates = basePool.filter((s) => s !== prevStyle);
+      const pool = candidates.length > 0 ? candidates : basePool;
+      const hash = hashString32(`${episodeSlug}:lyric:${line.id}:${i}`);
+      resolved = pool[hash % pool.length];
+    }
+
+    result[line.id] = resolved;
+    prevStyle = resolved;
+  }
+
+  return result;
+}
 
 /**
  * Deterministically resolves every scene's effective transition.

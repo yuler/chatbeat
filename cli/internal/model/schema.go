@@ -125,6 +125,7 @@ type LyricLine struct {
 	Text      string  `json:"text"`
 	Subtext   string  `json:"subtext,omitempty"`
 	Intensity string  `json:"intensity,omitempty"`
+	Style     string  `json:"style,omitempty"`
 }
 
 // MusicPromptConfig stores Google Flow Music prompt metadata.

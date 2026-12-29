@@ -1,11 +1,13 @@
 import {
   FEATURED_CAMERA_EFFECTS,
+  FEATURED_LYRIC_STYLES,
   FEATURED_SCENE_TRANSITIONS,
   formatSec,
   getEffectDurationSec,
   getNextTransitionSeed,
   getSortedScenes,
   normalizeCameraEffectType,
+  resolveLyricStyles,
   resolveParticipants,
   resolveSceneTransitions,
   type CameraEffectType,
@@ -13,6 +15,8 @@ import {
   type ChatMessage,
   type EpisodeScript,
   type FeaturedCameraEffectType,
+  type LyricAnimationStyle,
+  type LyricStyle,
   type Participant,
   type ResolvedSceneTransition,
   type SceneTransition,
@@ -138,23 +142,33 @@ function readSavedPhoneFrame(): IPhoneFrameVariant | null {
 }
 
 const EFFECT_LABELS: Record<CameraEffectType, string> = {
-  shake: "冲击闪震",
-  "zoom-punch": "推镜聚焦",
+  shake: "短促微震",
+  "zoom-punch": "克制推镜",
   heartbeat: "心跳暗角",
-  flash: "冲击闪震",
-  glitch: "故障错位",
-  "beat-pulse": "卡点律动",
+  flash: "短促微震",
+  glitch: "瞬时故障",
+  "beat-pulse": "节拍呼吸",
 };
 
 const TRANSITION_LABELS: Record<SceneTransition, string> = {
   random: "随机",
   "slide-left": "微信推拉",
-  flip: "3D 翻页",
-  "zoom-in": "镜头闪切",
+  "notif-drop": "消息横幅",
+  "snap-cut": "干脆闪切",
   "slide-up": "抽屉上滑",
   none: "无切换",
+  flip: "3D 翻页 (旧)",
+  "zoom-in": "镜头闪切 (旧)",
   "slide-right": "右滑返回",
   fade: "淡入淡出",
+};
+
+const LYRIC_STYLE_LABELS: Record<LyricStyle, string> = {
+  auto: "自动",
+  slam: "重击闪入",
+  double: "双压 ×2",
+  "pop-word": "逐词快闪",
+  "kinetic-slide": "斜切滑入",
 };
 
 function summarizeMessage(msg: ChatMessage): string {
@@ -460,6 +474,11 @@ export function EpisodeWorkspacePage() {
     return resolveSceneTransitions(script.scenes, script.slug);
   }, [script]);
 
+  const resolvedLyricStyles = useMemo(() => {
+    if (!script) return {} as Record<string, LyricAnimationStyle>;
+    return resolveLyricStyles(script.lyrics, script.slug);
+  }, [script]);
+
   const firstSceneId = useMemo(() => {
     if (!script || script.scenes.length === 0) return null;
     return getSortedScenes(script)[0]?.id ?? null;
@@ -524,6 +543,29 @@ export function EpisodeWorkspacePage() {
         return next;
       });
       setStatusText(`特效已改为：${EFFECT_LABELS[nextType]}`);
+    },
+    [],
+  );
+
+  const handleChangeLyricStyle = useCallback(
+    (lyricId: string, nextStyle: LyricStyle) => {
+      setScript((prev) => {
+        if (!prev) return prev;
+        const next: EpisodeScript = {
+          ...prev,
+          lyrics: prev.lyrics.map((l) =>
+            l.id === lyricId
+              ? {
+                  ...l,
+                  style: nextStyle === "auto" ? undefined : nextStyle,
+                }
+              : l,
+          ),
+        };
+        setJsonDraft(JSON.stringify(next, null, 2));
+        return next;
+      });
+      setStatusText(`歌词动效已改为：${LYRIC_STYLE_LABELS[nextStyle]}`);
     },
     [],
   );
@@ -1129,6 +1171,8 @@ export function EpisodeWorkspacePage() {
                       ? (resolvedTransitions[cue.targetId] ?? "slide-left")
                       : undefined;
                   const isLegacySceneTransition =
+                    sceneTransitionValue === "flip" ||
+                    sceneTransitionValue === "zoom-in" ||
                     sceneTransitionValue === "slide-right" ||
                     sceneTransitionValue === "fade";
 
@@ -1163,6 +1207,30 @@ export function EpisodeWorkspacePage() {
                     cue.kind === "effect"
                       ? script.effects?.find((ef) => ef.id === cue.targetId)
                       : undefined;
+
+                  const lyricObj =
+                    cue.kind === "lyric"
+                      ? script.lyrics.find((l) => l.id === cue.targetId)
+                      : undefined;
+                  const lyricStyleValue: LyricStyle = lyricObj?.style ?? "auto";
+                  const lyricResolvedStyle = lyricObj
+                    ? (resolvedLyricStyles[lyricObj.id] ?? "slam")
+                    : undefined;
+                  const lyricStyleOptions: Array<{
+                    value: LyricStyle;
+                    label: string;
+                  }> = lyricObj
+                    ? [
+                        {
+                          value: "auto",
+                          label: `自动 (${lyricResolvedStyle ? LYRIC_STYLE_LABELS[lyricResolvedStyle] : ""})`,
+                        },
+                        ...FEATURED_LYRIC_STYLES.map((st) => ({
+                          value: st,
+                          label: LYRIC_STYLE_LABELS[st],
+                        })),
+                      ]
+                    : [];
 
                   const effectTypeOptions = FEATURED_CAMERA_EFFECTS.map(
                     (efType) => ({
@@ -1366,6 +1434,44 @@ export function EpisodeWorkspacePage() {
                               </SelectTrigger>
                               <SelectContent align="end">
                                 {effectTypeOptions.map((option) => (
+                                  <SelectItem
+                                    key={option.value}
+                                    value={option.value}
+                                  >
+                                    {option.label}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        )}
+
+                        {cue.kind === "lyric" && lyricObj && (
+                          <div
+                            className="flex shrink-0 items-center gap-1"
+                            onClick={(e) => e.stopPropagation()}
+                            onKeyDown={(e) => e.stopPropagation()}
+                          >
+                            <Select
+                              value={lyricStyleValue}
+                              items={lyricStyleOptions}
+                              onValueChange={(value) => {
+                                if (value) {
+                                  handleChangeLyricStyle(
+                                    lyricObj.id,
+                                    value as LyricStyle,
+                                  );
+                                }
+                              }}
+                            >
+                              <SelectTrigger
+                                size="sm"
+                                aria-label="选择歌词动效风格"
+                              >
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent align="end">
+                                {lyricStyleOptions.map((option) => (
                                   <SelectItem
                                     key={option.value}
                                     value={option.value}

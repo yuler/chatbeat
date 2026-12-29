@@ -12,7 +12,7 @@ Never write dense 40+ message chat scripts with guessed timestamps *before* the 
 Instead, invert the balance:
 - **Music & Lyrics are the main narrative engine**: rich storytelling, emotional吐槽, strong end-rhymes, and punchy rhythmic pauses carry the full story.
 - **WeChat Chat is sparse, high-impact visual proof**: only **2–4 punchy anchor messages per scene** (key lines, images, voice transcripts, recalls, red packets, transfers) popping strictly on the beat.
-- **On-screen `LyricOverlay`** displays the sung story above the WeChat input bar with BPM-synced bounce and `**keyword**` emphasis.
+- **On-screen `LyricOverlay`** floats cleanly in the mid-lower chat area with thick dark stroke + hard shadow (no grey/black scrim, no `subtext` clutter) and 4 kinetic flash-in styles (`slam`, `double`, `pop-word`, `kinetic-slide`) with `**keyword**` color highlights.
 
 ---
 
@@ -36,11 +36,44 @@ Instead, invert the balance:
 - **Avoid tongue-twisters**: Never cram 16+ characters or awkward consonant clusters into one line.
 
 ### 4. Google Flow Music Prompt Formula
-Always include these constraints in `script.musicPrompt.prompt`:
-- **Tempo & Duration**: `strictly 108–115 BPM, <M:SS> duration.`
+Always include these constraints in `script.musicPrompt.prompt` (prompt template: `Mandarin vocal song for a fast-paced vertical comedy chat short video, strictly <BPM> BPM, <M:SS> duration.` + `Genre & Style` + `Vocals` + `Instrumentation` + `Mood & Mix`):
+- **Tempo & Duration**: `strictly 108–115 BPM, <M:SS> duration.` (or preset BPM below)
 - **Zero Intro**: `NO instrumental intro — lead vocal enters immediately on beat 1 (0:00).`
 - **Vocal Cadence & Timbre**: `one single solo male Mandarin rap vocalist throughout the entire track—loud, booming, resonant, ultra-clear crisp diction, dry upfront lead vocal; unhurried, deliberate half-time rap cadence (NEVER fast or rushed) with crisp 1-to-2 beat staccato pauses between short phrases; tight multi-layered vocal harmonies (stacked unison, octave, and chordal backing harmonies from the same voice) hitting sharply on rhyming line endings and chorus hooks.`
 - **Minimalist Beat**: `stripped-back minimalist percussion only—punchy dry kick, crisp snapping snare, tight handclaps, subtle sub-bass pulse, dramatic beat stops on pauses; NO intro buildup, NO busy melodic synths, NO cluttered background instruments.`
+
+#### Style Presets (风格预设库 — 在 SKILL 中持续打磨)
+Default to **极简重拍 · 复合和声说唱** unless the episode calls for another vibe:
+
+1. **极简重拍 · 复合和声说唱** (`108 BPM`, Default)
+   - **Genre & Style**: `Minimalist, beat-driven Mandarin Hip-Hop / Rap with bold layered vocal harmonies, spacious rhythmic pauses, and NO instrumental intro (vocals start immediately on beat 1 at 0:00)`
+   - **Vocals**: `one single solo male Mandarin rap vocalist throughout the entire track—loud, booming, resonant, ultra-clear crisp diction, dry upfront lead vocal; unhurried, deliberate half-time rap cadence (NEVER fast or rushed) with crisp 1-to-2 beat rhythmic pauses and staccato gaps between short phrases; tight multi-layered vocal harmonies (stacked unison, octave, and chordal backing harmonies from the same voice) hitting sharply on rhyming line endings and chorus hooks`
+   - **Instrumentation**: `stripped-back minimalist percussion only—punchy dry kick, crisp snapping snare, tight handclaps, subtle sub-bass pulse, dramatic beat drops/stops on pauses; NO intro buildup, NO busy melodic synths, NO cluttered background instruments, leaving maximum headroom for the loud clear vocal and layered harmonies`
+   - **Mood & Mix**: `commanding, impactful, tight groove with crisp stop-and-go rhythmic punch and crystal-clear articulation`
+
+2. **洗脑说唱 Pop-Rap** (`120 BPM`)
+   - **Genre & Style**: `Catchy Mandarin comedic Pop-Rap / rhythmic Hip-Hop track`
+   - **Vocals**: `crisp, playful conversational Mandarin rap & melodic hook vocals with expressive comedic timing and punchy ad-libs`
+   - **Instrumentation**: `bouncy 808 bassline, snappy claps, crisp trap hi-hats, bright pluck synths, sudden record-stop pauses on punchlines`
+   - **Mood & Mix**: `witty, relatable internet humor, infectious head-nodding groove with clear vocal diction`
+
+3. **搞笑魔性 Funk-Pop** (`128 BPM`)
+   - **Genre & Style**: `Upbeat modern Mandarin Funk-Pop / Nu-Disco vocal track`
+   - **Vocals**: `bright, energetic Mandarin pop vocals with cheeky theatrical delivery and catchy call-and-response chorus harmonies`
+   - **Instrumentation**: `punchy four-on-the-floor kick, groovy slap bass, retro synth stabs, playful muted funk guitar chops, crisp brassy hits`
+   - **Mood & Mix**: `hyper-catchy, hilarious, fast-paced short-drama vibe with explosive chorus drops`
+
+4. **燃向电子摇滚** (`135 BPM`)
+   - **Genre & Style**: `High-energy Mandarin Indie Electronic Rock vocal anthem`
+   - **Vocals**: `passionate, slightly gritty Mandarin rock vocals that escalate from deadpan verses into a soaring shout-along chorus`
+   - **Instrumentation**: `crunchy rhythm electric guitar, live driving drums, pulsing analog bass synth, dramatic snare risers into huge chorus payoffs`
+   - **Mood & Mix**: `rebellious, cathartic, chaotic hustle energy with triumphant comic relief`
+
+5. **反差戏腔 / 抒情** (`110 BPM`)
+   - **Genre & Style**: `Dramatic Mandarin Guofeng Pop-Ballad with playful Peking Opera (戏腔) vocal twists`
+   - **Vocals**: `overly earnest, melodramatic Mandarin ballad vocals suddenly flipping into witty traditional opera falsetto hooks`
+   - **Instrumentation**: `expressive guzheng & erhu flourishes blended with modern trap beats, lush cinematic strings, crisp sub bass`
+   - **Mood & Mix**: `deadpan serious-to-hilarious contrast, theatrical storytelling, memorable viral hook`
 
 ### 5. Save Phase 1 Output & Handoff
 - Write `musicPrompt` (`bpm`, `style`, `prompt`, `lyrics`) and sparse draft scenes into SQLite via:
@@ -66,12 +99,13 @@ Always include these constraints in `script.musicPrompt.prompt`:
   - Every vocal line start/end and dramatic beat stops/drops
 
 ### 3. Build Beat-Locked `script.json`
-- **Scenes (`scenes[]`)**: Set each scene's `startTime` to the exact section transition beat. Use varied transitions (`flip`, `zoom-in`, `slide-left`, `slide-up`).
+- **Scenes (`scenes[]`)**: Set each scene's `startTime` to the exact section transition beat. Use the 4 polished transitions (`slide-left`, `notif-drop`, `snap-cut`, `slide-up`, or `"random"`). Avoid legacy `flip`/`zoom-in`.
 - **Sparse Punchy Chat (`messages[]`)**: Place **2–4 high-impact messages per scene** (text punchlines, images, voice bubbles, recalls, red packets, transfers) snapped directly onto the vocal beats they correspond to. Keep WeChat phrasing natural and snappy—never clutter the screen.
 - **Dynamic On-Screen Lyrics (`lyrics[]`)**: Populate line-by-line or couplet-by-couplet timed `LyricLine` entries matching the real audio timestamps:
   - Set `intensity`: `"normal"` for verses/bridges, `"chorus"` for risers/pre-chorus peaks, `"drop"` for main choruses/final drops.
+  - Omit `style` (or set `"auto"`) to let the engine deterministically rotate across the 4 kinetic styles (`slam`, `double`, `pop-word`, `kinetic-slide`), or explicitly set `"double"` on rap double-rhyme / chorus punchlines (`×2` stamp + echo). Do NOT add `subtext` clutter.
   - Wrap key rhyming words or punchlines in `**...**` (e.g., `"AI短剧，连载**我来搞**"`) to trigger `LyricOverlay` color highlight.
-- **Camera Effects (`effects[]`)**: Snap `beat-pulse` to chorus/drop spans, `zoom-punch`/`flash` to key punchlines, `heartbeat` to tense/boss moments, `glitch`/`shake` to reversals and rejections. (WeChat SFX automatically ducks during `chorus`/`drop`/`beat-pulse`.)
+- **Camera Effects (`effects[]`) — Keep Restrained & Eye-Friendly**: Use effects sparingly so the phone never shakes or flashes continuously. Use brief `shake` (`durationSec: 0.35`) or `glitch` (`durationSec: 0.35`) only on major punchlines/reversals, subtle `beat-pulse` on chorus/drop spans, `zoom-punch` for dramatic focus, and `heartbeat` for tense moments. (WeChat SFX automatically ducks during `chorus`/`drop`/`beat-pulse`.)
 
 ### 4. Render & Audiovisual QA
 - Validate JSON syntax, then render:

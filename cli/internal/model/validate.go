@@ -26,6 +26,8 @@ var validTransitions = map[string]bool{
 	"none":        true,
 	"random":      true,
 	"slide-left":  true,
+	"notif-drop":  true,
+	"snap-cut":    true,
 	"slide-right": true,
 	"slide-up":    true,
 	"flip":        true,
@@ -47,6 +49,15 @@ var validLyricIntensities = map[string]bool{
 	"normal": true,
 	"chorus": true,
 	"drop":   true,
+}
+
+var validLyricStyles = map[string]bool{
+	"":              true,
+	"auto":          true,
+	"slam":          true,
+	"double":        true,
+	"pop-word":      true,
+	"kinetic-slide": true,
 }
 
 // ValidateScript performs strict structural and semantic validation on an EpisodeScript.
@@ -280,6 +291,9 @@ func ValidateScript(s *EpisodeScript) ValidationResult {
 		}
 		if !validLyricIntensities[l.Intensity] {
 			add(prefix+".intensity", fmt.Sprintf("invalid intensity %q", l.Intensity))
+		}
+		if !validLyricStyles[l.Style] {
+			add(prefix+".style", fmt.Sprintf("invalid style %q", l.Style))
 		}
 	}
 

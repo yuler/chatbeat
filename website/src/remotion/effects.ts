@@ -29,10 +29,8 @@ export interface CameraEffectFrameState {
   contrast: number;
   saturate: number;
   brightness: number;
-  /** Impact flash (shake / legacy flash) */
+  /** Brief subtle impact flash (shake / legacy flash) */
   impactFlashOpacity: number;
-  impactRingProgress: number;
-  impactChromaticPx: number;
   /** Zoom-punch focus vignette */
   focusVignetteOpacity: number;
   /** Heartbeat crimson vignette & inner pulse */
@@ -52,8 +50,12 @@ function pseudoRand(seed: number): number {
 }
 
 /**
- * Evaluates all active camera effects for the current frame and combines them
- * into deterministic transform + optical overlay parameters.
+ * Evaluates all active camera effects for the current frame with restrained,
+ * eye-friendly motion:
+ * - Impulse effects (`shake`, `glitch`) are strictly capped to brief 0.35s hits
+ *   even when legacy scripts specify longer durations.
+ * - Sustained effects (`beat-pulse`, `zoom-punch`, `heartbeat`) avoid continuous
+ *   shaking or tilting, providing only subtle breathing/vignette accents.
  */
 export function evaluateCameraEffects(
   activeEffects: ActiveEffectItem[],
@@ -70,8 +72,6 @@ export function evaluateCameraEffects(
   let brightness = 1;
 
   let impactFlashOpacity = 0;
-  let impactRingProgress = 0;
-  let impactChromaticPx = 0;
   let focusVignetteOpacity = 0;
   let heartbeatVignetteOpacity = 0;
   let heartbeatPulse = 0;
@@ -85,162 +85,130 @@ export function evaluateCameraEffects(
 
   for (const { effect, elapsed, duration, progress } of activeEffects) {
     const kind: FeaturedCameraEffectType = normalizeCameraEffectType(effect.type);
-    const strength = Math.max(0.2, Math.min(2, effect.intensity ?? 1));
+    const strength = Math.max(0.2, Math.min(1.5, effect.intensity ?? 1));
 
-    const fadeIn = interpolate(progress, [0, 0.08], [0, 1], {
+    const fadeIn = interpolate(progress, [0, 0.1], [0, 1], {
       extrapolateLeft: "clamp",
       extrapolateRight: "clamp",
     });
-    const tailFade = interpolate(progress, [0.78, 1], [1, 0], {
+    const tailFade = interpolate(progress, [0.76, 1], [1, 0], {
       extrapolateLeft: "clamp",
       extrapolateRight: "clamp",
     });
 
     if (kind === "shake") {
-      // 1. 冲击闪震: high-energy exposure hit + damped multi-axis camera shock + RGB chromatic ghost
-      const hitDecay = Math.exp(-elapsed / Math.min(0.26, duration * 0.25));
-      const shakeDecay = Math.exp(-elapsed / Math.max(0.25, duration * 0.36)) * tailFade;
-      const rampIn = Math.min(1, elapsed / 0.035);
+      // 1. 短促微震: crisp 0.34s impulse hit that immediately settles (never continuous shaking)
+      const hitWindow = Math.min(duration, 0.34);
+      if (elapsed <= hitWindow) {
+        const localP = elapsed / Math.max(0.05, hitWindow);
+        const decay = Math.exp(-localP * 4.2) * (1 - localP);
+        const rampIn = Math.min(1, elapsed / 0.025);
 
-      // Flash peak at ~0.03s then crisp exponential rolloff
-      const flashCurve =
-        elapsed < 0.035
-          ? elapsed / 0.035
-          : Math.exp(-(elapsed - 0.035) / Math.min(0.22, duration * 0.2));
-      impactFlashOpacity = Math.max(
-        impactFlashOpacity,
-        Math.min(0.76, flashCurve * 0.62 * strength),
-      );
+        // Very brief subtle flash (~0.11s)
+        if (elapsed < 0.11) {
+          const flashEnv =
+            elapsed < 0.025
+              ? elapsed / 0.025
+              : Math.exp(-(elapsed - 0.025) / 0.045);
+          impactFlashOpacity = Math.max(
+            impactFlashOpacity,
+            Math.min(0.16, flashEnv * 0.14 * strength),
+          );
+        }
 
-      // Expanding radial shock ring during first 0.42s
-      if (elapsed < 0.45) {
-        impactRingProgress = Math.max(impactRingProgress, elapsed / 0.45);
+        const amp = 7.5 * strength * rampIn * decay;
+        tx += amp * (0.75 * Math.sin(frame * 2.8) + 0.25 * Math.cos(frame * 5.1));
+        ty += amp * 0.65 * Math.cos(frame * 3.2);
+        rotateDeg += 0.32 * strength * rampIn * decay * Math.sin(frame * 2.4);
+        scale *= 1 + 0.024 * strength * rampIn * decay;
+        brightness = Math.max(brightness, 1 + 0.045 * strength * decay);
       }
-
-      // Multi-frequency deterministic tremor (feels physical, not robotic sine)
-      const amp = 20 * strength * rampIn * shakeDecay;
-      tx += amp * (0.72 * Math.sin(frame * 2.65) + 0.38 * Math.cos(frame * 5.3));
-      ty += amp * 0.78 * (0.68 * Math.cos(frame * 3.1) + 0.36 * Math.sin(frame * 6.1));
-      rotateDeg +=
-        1.65 * strength * rampIn * shakeDecay * (0.75 * Math.sin(frame * 2.15) + 0.25 * Math.cos(frame * 4.7));
-
-      // Impact punch scale + edge-safe overscan
-      const punchZoom = 0.085 * strength * hitDecay;
-      const overscan = 0.042 * strength * shakeDecay;
-      scale *= 1 + Math.max(punchZoom, overscan);
-
-      // Chromatic dispersion ghost on impact
-      impactChromaticPx = Math.max(impactChromaticPx, 16 * strength * hitDecay);
-      brightness = Math.max(brightness, 1 + 0.14 * strength * hitDecay);
     } else if (kind === "zoom-punch") {
-      // 2. 推镜聚焦: snappy elastic overshoot push-in + subtle Dutch tilt + focus vignette
+      // 2. 克制推镜: smooth, upright focus push-in (no dizzy Dutch tilt) + soft vignette
       let z = 0;
-      if (progress < 0.14) {
-        // Fast push-in to slight overshoot
-        z = interpolate(progress, [0, 0.14], [0, 1.14], {
+      if (progress < 0.18) {
+        z = interpolate(progress, [0, 0.18], [0, 1.0], {
           easing: Easing.out(Easing.cubic),
         });
-      } else if (progress < 0.24) {
-        // Elastic settle from overshoot
-        z = interpolate(progress, [0.14, 0.24], [1.14, 1.0], {
-          easing: Easing.inOut(Easing.quad),
-        });
-      } else if (progress < 0.76) {
-        // Slow dramatic creep toward subject
-        z = interpolate(progress, [0.24, 0.76], [1.0, 1.18]);
+      } else if (progress < 0.78) {
+        z = interpolate(progress, [0.18, 0.78], [1.0, 1.12]);
       } else {
-        // Smooth cinematic pull-back
-        z = interpolate(progress, [0.76, 1], [1.18, 0], {
+        z = interpolate(progress, [0.78, 1], [1.12, 0], {
           easing: Easing.inOut(Easing.cubic),
         });
       }
 
-      scale *= 1 + 0.115 * strength * z;
-      rotateDeg += 1.45 * strength * Math.min(1.1, z);
-      ty -= 12 * strength * Math.min(1.1, z);
+      scale *= 1 + 0.052 * strength * z;
       focusVignetteOpacity = Math.max(
         focusVignetteOpacity,
-        Math.min(0.55, 0.34 * strength * Math.min(1, z)),
+        Math.min(0.28, 0.22 * strength * Math.min(1, z)),
       );
-      contrast = Math.max(contrast, 1 + 0.06 * strength * Math.min(1, z));
+      contrast = Math.max(contrast, 1 + 0.03 * strength * Math.min(1, z));
     } else if (kind === "heartbeat") {
-      // 3. 心跳暗角: realistic lub-dub cardiac double-pulse + deep crimson radial vignette
+      // 3. 心跳暗角: gentle crimson radial vignette + subtle cardiac breath (zero shift)
       const cycle = elapsed % 0.92;
-      const lub = Math.exp(-Math.pow((cycle - 0.12) / 0.052, 2));
-      const dub = 0.72 * Math.exp(-Math.pow((cycle - 0.29) / 0.058, 2));
+      const lub = Math.exp(-Math.pow((cycle - 0.12) / 0.055, 2));
+      const dub = 0.68 * Math.exp(-Math.pow((cycle - 0.3) / 0.06, 2));
       const pulse = Math.min(1, lub + dub) * fadeIn * tailFade;
       const envelope = fadeIn * tailFade;
 
-      scale *= 1 + 0.044 * strength * pulse;
-      ty += 4 * strength * pulse;
+      scale *= 1 + 0.015 * strength * pulse;
       heartbeatPulse = Math.max(heartbeatPulse, pulse * strength);
       heartbeatVignetteOpacity = Math.max(
         heartbeatVignetteOpacity,
-        Math.min(0.68, (0.18 + 0.34 * pulse) * Math.min(1.35, strength) * envelope),
+        Math.min(0.38, (0.12 + 0.2 * pulse) * Math.min(1.2, strength) * envelope),
       );
-      saturate = Math.max(saturate, 1 + 0.08 * pulse * strength);
     } else if (kind === "glitch") {
-      // 4. 故障错位: rhythmic bursts of real horizontal clip-path slices + RGB split + scanlines
-      const burstWave =
-        Math.sin(elapsed * 8.4) * 0.6 +
-        Math.cos(elapsed * 13.7) * 0.4;
-      const isSpike = Math.sin(elapsed * 21.3) > 0.72;
-      const rawBurst = burstWave > 0.12 ? (burstWave - 0.12) / 0.88 : isSpike ? 0.55 : 0;
-      const g = Math.min(1, rawBurst * strength * tailFade);
+      // 4. 瞬时故障: 1-2 brief crisp digital flickers right at trigger (~0.36s max)
+      const glitchWindow = Math.min(duration, 0.36);
+      if (elapsed <= glitchWindow) {
+        const localP = elapsed / Math.max(0.05, glitchWindow);
+        const burstEnv =
+          (localP < 0.42 ? 1 : localP > 0.62 && localP < 0.88 ? 0.72 : 0) *
+          (1 - localP * 0.35);
+        const g = Math.min(0.85, burstEnv * strength);
 
-      if (g > 0.04) {
-        // Quantize to ~15fps glitch cadence so tears look authentically digital
-        const step = Math.floor(frame / 2);
-        const r1 = pseudoRand(step * 1.37);
-        const r2 = pseudoRand(step * 2.91 + 7);
-        const r3 = pseudoRand(step * 4.13 + 19);
+        if (g > 0.05) {
+          const step = Math.floor(frame / 2);
+          const r1 = pseudoRand(step * 1.37);
+          const r3 = pseudoRand(step * 4.13 + 19);
 
-        tx += (r1 - 0.5) * 26 * g;
-        ty += (r2 - 0.5) * 8 * g;
-        skewXDeg += (r3 - 0.5) * 4.4 * g;
-        scale = Math.max(scale, 1 + 0.038 * g);
-        contrast = Math.max(contrast, 1 + 0.12 * g);
-        saturate = Math.max(saturate, 1 + 0.18 * g);
-        glitchStrength = Math.max(glitchStrength, g);
+          tx += (r1 - 0.5) * 8 * g;
+          skewXDeg += (r3 - 0.5) * 1.4 * g;
+          scale = Math.max(scale, 1 + 0.014 * g);
+          contrast = Math.max(contrast, 1 + 0.06 * g);
+          glitchStrength = Math.max(glitchStrength, g);
 
-        // Generate 3 deterministic horizontal tear slices for real DOM split rendering
-        const sliceCount = g > 0.45 ? 3 : 2;
-        for (let s = 0; s < sliceCount; s++) {
-          const top = Math.round(10 + pseudoRand(step * 5.7 + s * 13.1) * 72);
-          const height = Math.round(4 + pseudoRand(step * 8.3 + s * 7.7) * 14);
-          const bottom = Math.max(0, 100 - (top + height));
-          const dir = s % 2 === 0 ? 1 : -1;
-          glitchSlices.push({
-            topPct: top,
-            bottomPct: bottom,
-            offsetX: dir * Math.round((16 + pseudoRand(step * 3.1 + s) * 28) * g),
-            tint: s % 2 === 0 ? "cyan" : "magenta",
-            opacity: Math.min(0.88, 0.55 + 0.35 * g),
-          });
+          for (let s = 0; s < 2; s++) {
+            const top = Math.round(14 + pseudoRand(step * 5.7 + s * 13.1) * 66);
+            const height = Math.round(4 + pseudoRand(step * 8.3 + s * 7.7) * 10);
+            const bottom = Math.max(0, 100 - (top + height));
+            const dir = s % 2 === 0 ? 1 : -1;
+            glitchSlices.push({
+              topPct: top,
+              bottomPct: bottom,
+              offsetX: dir * Math.round((10 + pseudoRand(step * 3.1 + s) * 16) * g),
+              tint: s % 2 === 0 ? "cyan" : "magenta",
+              opacity: Math.min(0.76, 0.45 + 0.28 * g),
+            });
+          }
         }
       }
     } else if (kind === "beat-pulse") {
-      // 5. 卡点律动: BPM-locked 4-beat groove (heavy downbeat + snappy offbeats + ambient rim glow)
+      // 5. 轻节拍呼吸: subtle BPM-locked micro-breath + soft ambient rim glow (zero sway/bounce)
       const beatIndex = Math.floor(elapsed / beatSec);
       const beatInBar = beatIndex % 4;
       const beatPos = elapsed % beatSec;
 
-      const kick = Math.exp(-(beatPos / 0.088)) * fadeIn * tailFade;
-      const rebound = Math.exp(-Math.pow((beatPos - 0.12) / 0.06, 2)) * 0.22 * fadeIn * tailFade;
-
-      const beatWeight =
-        beatInBar === 0 ? 1.32 : beatInBar === 2 ? 1.1 : 0.82;
+      const kick = Math.exp(-(beatPos / 0.1)) * fadeIn * tailFade;
+      const beatWeight = beatInBar === 0 ? 1.15 : beatInBar === 2 ? 0.95 : 0.7;
       const amp = kick * strength * beatWeight;
 
-      scale *= 1 + 0.036 * amp - 0.008 * rebound * strength;
-      ty -= 6.5 * amp - 3 * rebound * strength;
-      const tiltDir = beatIndex % 2 === 0 ? 1 : -1;
-      rotateDeg += tiltDir * 0.42 * amp;
-
-      beatKick = Math.max(beatKick, Math.min(1.4, amp));
+      scale *= 1 + 0.012 * amp;
+      beatKick = Math.max(beatKick, Math.min(1.0, amp));
       beatGlowOpacity = Math.max(
         beatGlowOpacity,
-        Math.min(0.46, 0.24 * amp),
+        Math.min(0.22, 0.16 * amp),
       );
     }
   }
@@ -255,8 +223,6 @@ export function evaluateCameraEffects(
     saturate,
     brightness,
     impactFlashOpacity,
-    impactRingProgress,
-    impactChromaticPx,
     focusVignetteOpacity,
     heartbeatVignetteOpacity,
     heartbeatPulse,

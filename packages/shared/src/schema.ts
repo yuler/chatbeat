@@ -2,14 +2,16 @@ export type ThemeMode = "light" | "dark";
 
 export type FeaturedSceneTransition =
   | "slide-left"
-  | "flip"
-  | "zoom-in"
+  | "notif-drop"
+  | "snap-cut"
   | "slide-up";
 
 export type SceneTransition =
   | "none"
   | "random"
   | FeaturedSceneTransition
+  | "flip"
+  | "zoom-in"
   | "slide-right"
   | "fade";
 
@@ -34,6 +36,14 @@ export interface CameraEffect {
 }
 
 export type LyricIntensity = "normal" | "chorus" | "drop";
+
+export type LyricAnimationStyle =
+  | "slam"
+  | "double"
+  | "pop-word"
+  | "kinetic-slide";
+
+export type LyricStyle = "auto" | LyricAnimationStyle;
 
 export interface Character {
   id: string;
@@ -183,6 +193,8 @@ export interface LyricLine {
   text: string;
   subtext?: string;
   intensity?: LyricIntensity;
+  /** Kinetic lyric animation preset ("auto" picks deterministically by intensity) */
+  style?: LyricStyle;
 }
 
 export interface MusicPromptConfig {
