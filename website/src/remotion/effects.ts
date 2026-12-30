@@ -5,11 +5,19 @@ import {
   type FeaturedCameraEffectType,
 } from "@chatbeat/shared";
 
+export interface AutoFocusTarget {
+  isSelf: boolean;
+  /** Vertical focal point in percentage of composition height (0-100) */
+  focusY: number;
+}
+
 export interface ActiveEffectItem {
   effect: CameraEffect;
   elapsed: number;
   duration: number;
   progress: number;
+  /** Optional auto-resolved avatar focus target for the active message */
+  autoFocus?: AutoFocusTarget | null;
 }
 
 export interface GlitchSlice {
@@ -30,6 +38,9 @@ export interface CameraEffectFrameState {
   /** Transform origin in percentage (0-100) for focal-point zoom/twist */
   originX: number;
   originY: number;
+  /** Vignette radial-gradient center in percentage (0-100) */
+  vignetteX: number;
+  vignetteY: number;
   contrast: number;
   saturate: number;
   brightness: number;
@@ -55,9 +66,9 @@ function clamp(value: number, min: number, max: number): number {
  * Evaluates active camera effects for the current frame.
  *
  * Curated 4 crisp, short-duration camera shots (no continuous shaking):
- * 1. `zoom-punch` (~2.0s, max 2.4s): fast focus push-in onto a focal area + vignette + crisp pull-back
+ * 1. `zoom-punch` (~1.1s, max 1.2s): snappy push-in onto active speaker avatar + vignette + fast pull-back
  * 2. `shake`      (~0.5s, max 0.65s): short, punchy damped impact shake + subtle micro-flash
- * 3. `twist`      (~1.2s, max 1.8s): dramatic plot-twist whip-tilt + subtle 3D perspective turn + zoom
+ * 3. `twist`      (~1.0s, max 1.2s): snappy whip-tilt + 3D perspective turn + zoom onto active speaker avatar
  * 4. `glitch`     (~0.5s, max 0.6s): 2 brief crisp RGB slice tear bursts + scanlines
  */
 export function evaluateCameraEffects(
@@ -72,6 +83,8 @@ export function evaluateCameraEffects(
   let skewXDeg = 0;
   let originX = 50;
   let originY = 48;
+  let vignetteX = 50;
+  let vignetteY = 48;
   let hasExplicitOrigin = false;
   let contrast = 1;
   let saturate = 1;
@@ -82,39 +95,61 @@ export function evaluateCameraEffects(
   let glitchStrength = 0;
   const glitchSlices: GlitchSlice[] = [];
 
-  for (const { effect, elapsed, duration } of activeEffects) {
+  for (const { effect, elapsed, duration, autoFocus } of activeEffects) {
     const kind: FeaturedCameraEffectType = normalizeCameraEffectType(effect.type);
     const strength = clamp(effect.intensity ?? 1, 0.2, 1.5);
 
     if (kind === "zoom-punch") {
-      // 1. 聚焦推镜 (~2.0s): fast punch-in to focal area, brief steady hold, crisp pull-back
-      const activeWindow = Math.min(duration, 2.4);
+      // 1. 聚焦推镜 (~1.1s, capped at 1.2s): ultra-snappy push-in onto active avatar, brief hold, crisp pull-back
+      const activeWindow = Math.min(duration, 1.2);
       if (elapsed <= activeWindow) {
-        const p = elapsed / Math.max(0.1, activeWindow);
+        const pushInDur = Math.min(0.11, activeWindow * 0.22);
+        const pullBackDur = Math.min(0.15, activeWindow * 0.26);
+        const holdEnd = Math.max(pushInDur, activeWindow - pullBackDur);
 
         let z = 0;
-        if (p < 0.14) {
-          // Fast, decisive punch-in (~0.28s for 2.0s shot)
-          z = interpolate(p, [0, 0.14], [0, 1.0], {
-            easing: Easing.out(Easing.cubic),
+        if (elapsed < pushInDur) {
+          // Ultra-fast decisive punch-in (~0.11s)
+          z = interpolate(elapsed, [0, pushInDur], [0, 1.0], {
+            easing: Easing.out(Easing.poly(4)),
           });
-        } else if (p < 0.8) {
-          // Focused hold with subtle cinematic push creep
-          z = interpolate(p, [0.14, 0.8], [1.0, 1.12]);
+        } else if (elapsed < holdEnd) {
+          // Brief focused hold with subtle push creep
+          z = interpolate(elapsed, [pushInDur, holdEnd], [1.0, 1.06]);
         } else {
-          // Crisp pull-back (~0.40s for 2.0s shot)
-          z = interpolate(p, [0.8, 1], [1.12, 0], {
+          // Snappy pull-back (~0.15s)
+          z = interpolate(elapsed, [holdEnd, activeWindow], [1.06, 0], {
             easing: Easing.inOut(Easing.cubic),
           });
         }
 
         if (!hasExplicitOrigin) {
-          originX = clamp(effect.focusX ?? 50, 15, 85);
-          originY = clamp(effect.focusY ?? 46, 15, 85);
+          const hasManualX = effect.focusX !== undefined;
+          const hasManualY = effect.focusY !== undefined;
+          if (hasManualX) {
+            originX = clamp(effect.focusX!, 0, 100);
+            vignetteX = originX;
+          } else if (autoFocus) {
+            // Edge-anchored zoom: zero black border while shifting avatar slightly inward
+            originX = autoFocus.isSelf ? 98 : 2;
+            vignetteX = autoFocus.isSelf ? 86 : 14;
+          } else {
+            originX = 50;
+            vignetteX = 50;
+          }
+
+          if (hasManualY) {
+            originY = clamp(effect.focusY!, 10, 90);
+          } else if (autoFocus) {
+            originY = clamp(autoFocus.focusY, 14, 84);
+          } else {
+            originY = 46;
+          }
+          vignetteY = originY;
           hasExplicitOrigin = true;
         }
 
-        scale *= 1 + 0.19 * strength * z;
+        scale *= 1 + 0.38 * strength * z;
         focusVignetteOpacity = Math.max(
           focusVignetteOpacity,
           Math.min(0.32, 0.26 * strength * Math.min(1, z)),
@@ -149,23 +184,25 @@ export function evaluateCameraEffects(
         brightness = Math.max(brightness, 1 + 0.06 * strength * decay);
       }
     } else if (kind === "twist") {
-      // 3. 戏剧反转 (~1.2s): snappy whip-tilt + subtle 3D perspective turn + zoom pop
-      const twistWindow = Math.min(duration, 1.8);
+      // 3. 戏剧反转 (~1.0s, capped at 1.2s): snappy whip-tilt + 3D turn + zoom onto active avatar
+      const twistWindow = Math.min(duration, 1.2);
       if (elapsed <= twistWindow) {
-        const p = elapsed / Math.max(0.1, twistWindow);
+        const pushInDur = Math.min(0.11, twistWindow * 0.22);
+        const pullBackDur = Math.min(0.15, twistWindow * 0.26);
+        const holdEnd = Math.max(pushInDur, twistWindow - pullBackDur);
 
         let w = 0;
-        if (p < 0.17) {
-          // Fast whip into dramatic Dutch angle + perspective swing
-          w = interpolate(p, [0, 0.17], [0, 1.0], {
-            easing: Easing.out(Easing.cubic),
+        if (elapsed < pushInDur) {
+          // Fast whip into dramatic Dutch angle + perspective swing (~0.11s)
+          w = interpolate(elapsed, [0, pushInDur], [0, 1.0], {
+            easing: Easing.out(Easing.poly(4)),
           });
-        } else if (p < 0.78) {
+        } else if (elapsed < holdEnd) {
           // Hold with slight easing tension
-          w = interpolate(p, [0.17, 0.78], [1.0, 0.86]);
+          w = interpolate(elapsed, [pushInDur, holdEnd], [1.0, 0.92]);
         } else {
-          // Crisp snap back to upright
-          w = interpolate(p, [0.78, 1], [0.86, 0], {
+          // Crisp snap back to upright (~0.15s)
+          w = interpolate(elapsed, [holdEnd, twistWindow], [0.92, 0], {
             easing: Easing.inOut(Easing.cubic),
           });
         }
@@ -181,14 +218,36 @@ export function evaluateCameraEffects(
         }
 
         if (!hasExplicitOrigin) {
-          originX = clamp(effect.focusX ?? 50, 15, 85);
-          originY = clamp(effect.focusY ?? 50, 15, 85);
+          const hasManualX = effect.focusX !== undefined;
+          const hasManualY = effect.focusY !== undefined;
+          if (hasManualX) {
+            originX = clamp(effect.focusX!, 18, 82);
+            vignetteX = originX;
+          } else if (autoFocus) {
+            // Rotation-safe edge anchor so tilt never exposes black corners
+            originX = autoFocus.isSelf ? 80 : 20;
+            vignetteX = autoFocus.isSelf ? 86 : 14;
+          } else {
+            originX = 50;
+            vignetteX = 50;
+          }
+
+          if (hasManualY) {
+            originY = clamp(effect.focusY!, 18, 82);
+          } else if (autoFocus) {
+            originY = clamp(autoFocus.focusY, 18, 82);
+          } else {
+            originY = 50;
+          }
+          vignetteY = originY;
           hasExplicitOrigin = true;
         }
 
-        scale *= 1 + 0.14 * strength * w;
-        rotateDeg += -4.2 * strength * w;
-        rotateYDeg += 7.5 * strength * w;
+        // Swing focused speaker's side slightly toward camera for depth & edge safety
+        const sideSign = autoFocus ? (autoFocus.isSelf ? -1 : 1) : 1;
+        scale *= 1 + 0.34 * strength * w;
+        rotateDeg += -2.6 * sideSign * strength * w;
+        rotateYDeg += 5.5 * sideSign * strength * w;
         focusVignetteOpacity = Math.max(
           focusVignetteOpacity,
           Math.min(0.3, 0.25 * strength * w),
@@ -245,6 +304,8 @@ export function evaluateCameraEffects(
     skewXDeg,
     originX,
     originY,
+    vignetteX,
+    vignetteY,
     contrast,
     saturate,
     brightness,

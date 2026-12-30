@@ -29,7 +29,7 @@ import { evaluateCameraEffects } from "./effects";
 import { LyricOverlay } from "./LyricOverlay";
 import { StatusBar } from "./StatusBar";
 import { WECHAT_FONT_STACK, WECHAT_THEMES } from "./theme";
-import { WeChatSceneView } from "./WeChatSceneView";
+import { resolveAvatarFocusForEffect, WeChatSceneView } from "./WeChatSceneView";
 
 export interface ChatBeatCompositionProps {
   script: EpisodeScript;
@@ -120,7 +120,7 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
   episodeBaseUrl,
 }) => {
   const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
+  const { fps, height } = useVideoConfig();
   const timeSec = frame / fps;
 
   const palette = WECHAT_THEMES[script.theme] ?? WECHAT_THEMES.light;
@@ -158,8 +158,19 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
     ? Math.max(0, Math.min(1, sceneElapsed / transitionDur))
     : 1;
 
-  // Evaluate restrained camera effects
-  const activeEffects = getActiveEffects(script.effects, timeSec);
+  // Evaluate restrained camera effects with auto avatar focus
+  const rawActiveEffects = getActiveEffects(script.effects, timeSec);
+  const activeEffects = rawActiveEffects.map((item) => ({
+    ...item,
+    autoFocus: resolveAvatarFocusForEffect(
+      activeScene,
+      participants,
+      item.effect.startTime,
+      frame,
+      fps,
+      height,
+    ),
+  }));
   const activeLyric = getActiveLyric(script.lyrics, timeSec);
   const activeLyricStyle = activeLyric
     ? (resolvedLyricStyles[activeLyric.id] ?? "slam")
@@ -695,14 +706,14 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
         />
       )}
 
-      {/* 2. Zoom-punch subtle focus vignette */}
+      {/* 2. Zoom-punch / twist subtle focus vignette */}
       {fx.focusVignetteOpacity > 0.01 && (
         <div
           style={{
             position: "absolute",
             inset: 0,
             pointerEvents: "none",
-            background: `radial-gradient(ellipse at 50% 48%, transparent 54%, rgba(0, 0, 0, ${(fx.focusVignetteOpacity * 0.5).toFixed(3)}) 84%, rgba(0, 0, 0, ${fx.focusVignetteOpacity.toFixed(3)}) 100%)`,
+            background: `radial-gradient(ellipse at ${fx.vignetteX.toFixed(1)}% ${fx.vignetteY.toFixed(1)}%, transparent 48%, rgba(0, 0, 0, ${(fx.focusVignetteOpacity * 0.5).toFixed(3)}) 80%, rgba(0, 0, 0, ${fx.focusVignetteOpacity.toFixed(3)}) 100%)`,
           }}
         />
       )}

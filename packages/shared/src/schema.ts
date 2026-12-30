@@ -32,7 +32,7 @@ export interface CameraEffect {
   type: CameraEffectType;
   /** Start time in seconds */
   startTime: number;
-  /** Duration in seconds (defaults: zoom-punch 2.0s, twist 1.2s, shake 0.5s, glitch 0.5s) */
+  /** Duration in seconds (defaults: zoom-punch 1.1s, twist 1.0s, shake 0.5s, glitch 0.5s) */
   durationSec?: number;
   /** Optional strength multiplier (0.2 - 2.0, defaults to 1) */
   intensity?: number;

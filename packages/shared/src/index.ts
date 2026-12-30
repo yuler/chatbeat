@@ -51,9 +51,9 @@ export const DEFAULT_LYRIC_POSITION: LyricPosition = {
 };
 
 export const DEFAULT_EFFECT_DURATIONS: Record<FeaturedCameraEffectType, number> = {
-  "zoom-punch": 2.0,
+  "zoom-punch": 1.1,
   shake: 0.5,
-  twist: 1.2,
+  twist: 1.0,
   glitch: 0.5,
 };
 

@@ -21,25 +21,31 @@ interface WeChatSceneViewProps {
  * Chrome heights subtracted from composition height to get available chat viewport:
  * 148 StatusBar + 120 NavBar + 216 BottomInputBar = 484px
  */
-const CHROME_HEIGHT = 148 + 120 + 216;
+const STATUS_BAR_HEIGHT = 148;
+const NAV_BAR_HEIGHT = 120;
+const BOTTOM_BAR_HEIGHT = 216;
+const CHROME_HEIGHT = STATUS_BAR_HEIGHT + NAV_BAR_HEIGHT + BOTTOM_BAR_HEIGHT;
+const FEED_TOP_PADDING = 28;
 const BOTTOM_PADDING = 54;
+const AVATAR_CENTER_OFFSET = 54; // half of 108px avatar height
 
-export const WeChatSceneView: React.FC<WeChatSceneViewProps> = ({
-  scene,
-  participants,
-  palette,
-  assetBaseUrl,
-}) => {
-  const frame = useCurrentFrame();
-  const { fps, height } = useVideoConfig();
+export interface AvatarFocusTarget {
+  isSelf: boolean;
+  /** Vertical focal point in percentage of composition height (0-100) */
+  focusY: number;
+}
+
+function computeChatScrollOffset(
+  visibleMessages: ReturnType<typeof getVisibleMessages>,
+  participants: Record<string, Participant>,
+  isGroup: boolean,
+  frame: number,
+  fps: number,
+  height: number,
+): number {
   const timeSec = frame / fps;
   const chatViewportHeight = Math.max(400, height - CHROME_HEIGHT);
 
-  const visibleMessages = getVisibleMessages(scene, timeSec);
-  const typingLabel = getActiveTypingLabel(scene, timeSec);
-  const isGroup = Boolean(scene.isGroup);
-
-  // Smooth deterministic scroll offset: interpolate each message's height contribution via spring
   let totalContentHeight = 36;
   for (const msg of visibleMessages) {
     const sender = "senderId" in msg ? participants[msg.senderId] : undefined;
@@ -54,7 +60,128 @@ export const WeChatSceneView: React.FC<WeChatSceneViewProps> = ({
   }
 
   const maxVisibleHeight = chatViewportHeight - BOTTOM_PADDING;
-  const scrollOffset = Math.max(0, totalContentHeight - maxVisibleHeight);
+  return Math.max(0, totalContentHeight - maxVisibleHeight);
+}
+
+/**
+ * Resolves the avatar focal point for a camera effect starting at `effectStartTime`.
+ * - Locks onto the message with a sender that appears near `effectStartTime` (±0.15s),
+ *   or otherwise the latest visible sender message at `effectStartTime`.
+ * - Dynamically tracks that locked message's live Y position as the chat scrolls.
+ */
+export function resolveAvatarFocusForEffect(
+  scene: ChatScene | undefined,
+  participants: Record<string, Participant>,
+  effectStartTime: number,
+  frame: number,
+  fps: number,
+  height: number,
+): AvatarFocusTarget | null {
+  if (!scene) return null;
+
+  const timeSec = frame / fps;
+  const isGroup = Boolean(scene.isGroup);
+
+  // Exclude messages already recalled at effectStartTime
+  const recalledAtStart = new Set<string>();
+  for (const msg of scene.messages) {
+    if (msg.type === "recall" && msg.targetMessageId && effectStartTime >= msg.time) {
+      recalledAtStart.add(msg.targetMessageId);
+    }
+  }
+
+  const senderMessages = scene.messages.filter(
+    (m) => "senderId" in m && !recalledAtStart.has(m.id),
+  );
+  if (senderMessages.length === 0) return null;
+
+  // 1. Prefer a message appearing right around effectStartTime (±0.15s)
+  let targetMsg: (typeof senderMessages)[number] | undefined;
+  let bestDelta = Infinity;
+  for (const msg of senderMessages) {
+    const delta = Math.abs(msg.time - effectStartTime);
+    if (delta <= 0.15 && (delta < bestDelta || (delta === bestDelta && msg.time >= (targetMsg?.time ?? -Infinity)))) {
+      bestDelta = delta;
+      targetMsg = msg;
+    }
+  }
+
+  // 2. Otherwise pick the latest message already visible at effectStartTime
+  if (!targetMsg) {
+    for (const msg of senderMessages) {
+      if (msg.time <= effectStartTime) {
+        if (!targetMsg || msg.time >= targetMsg.time) {
+          targetMsg = msg;
+        }
+      }
+    }
+  }
+
+  // 3. Fallback for slightly early-triggered zoom: look ahead up to 0.35s
+  if (!targetMsg) {
+    for (const msg of senderMessages) {
+      if (msg.time > effectStartTime && msg.time <= effectStartTime + 0.35) {
+        targetMsg = msg;
+        break;
+      }
+    }
+  }
+
+  if (!targetMsg || !("senderId" in targetMsg)) return null;
+
+  const targetSender = participants[targetMsg.senderId];
+  const isSelf = Boolean(targetSender?.isSelf);
+
+  const visibleMessages = getVisibleMessages(scene, timeSec);
+  const scrollOffset = computeChatScrollOffset(
+    visibleMessages,
+    participants,
+    isGroup,
+    frame,
+    fps,
+    height,
+  );
+
+  // Sum heights of visible messages rendered above targetMsg
+  let yBefore = 0;
+  for (const msg of visibleMessages) {
+    if (msg.id === targetMsg.id) break;
+    const sender = "senderId" in msg ? participants[msg.senderId] : undefined;
+    yBefore += estimateMessageHeight(msg, isGroup, Boolean(sender?.isSelf), timeSec);
+  }
+
+  const avatarCenterY =
+    STATUS_BAR_HEIGHT + NAV_BAR_HEIGHT + FEED_TOP_PADDING - scrollOffset + yBefore + AVATAR_CENTER_OFFSET;
+  const focusY = (avatarCenterY / Math.max(1, height)) * 100;
+
+  return {
+    isSelf,
+    focusY: Math.max(14, Math.min(84, focusY)),
+  };
+}
+
+export const WeChatSceneView: React.FC<WeChatSceneViewProps> = ({
+  scene,
+  participants,
+  palette,
+  assetBaseUrl,
+}) => {
+  const frame = useCurrentFrame();
+  const { fps, height } = useVideoConfig();
+  const timeSec = frame / fps;
+
+  const visibleMessages = getVisibleMessages(scene, timeSec);
+  const typingLabel = getActiveTypingLabel(scene, timeSec);
+  const isGroup = Boolean(scene.isGroup);
+
+  const scrollOffset = computeChatScrollOffset(
+    visibleMessages,
+    participants,
+    isGroup,
+    frame,
+    fps,
+    height,
+  );
 
   return (
     <div
