@@ -237,6 +237,24 @@ export const api = {
       return parseJson<{ ok: boolean; episode?: EpisodeSummary }>(res);
     },
 
+    async getAudioVersions(
+      projectSlug: string,
+      episodeSlug: string,
+    ): Promise<{
+      audio: string;
+      activeAudioVersionId: string;
+      audioVersions: import("@chatbeat/shared").AudioVersion[];
+    }> {
+      const res = await fetch(
+        `/api/projects/${projectSlug}/episodes/${episodeSlug}/audio-versions`,
+      );
+      return parseJson<{
+        audio: string;
+        activeAudioVersionId: string;
+        audioVersions: import("@chatbeat/shared").AudioVersion[];
+      }>(res);
+    },
+
     async uploadAudio(
       projectSlug: string,
       episodeSlug: string,

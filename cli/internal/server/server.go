@@ -24,6 +24,8 @@ var (
 	reEpisode           = regexp.MustCompile(`^/api/projects/([a-z0-9][a-z0-9_-]*)/episodes/([a-z0-9][a-z0-9_-]*)$`)
 	reEpisodeScript     = regexp.MustCompile(`^/api/projects/([a-z0-9][a-z0-9_-]*)/episodes/([a-z0-9][a-z0-9_-]*)/script$`)
 	reEpisodeAudio      = regexp.MustCompile(`^/api/projects/([a-z0-9][a-z0-9_-]*)/episodes/([a-z0-9][a-z0-9_-]*)/audio$`)
+	reEpisodeAudioVers  = regexp.MustCompile(`^/api/projects/([a-z0-9][a-z0-9_-]*)/episodes/([a-z0-9][a-z0-9_-]*)/audio-versions$`)
+	reEpisodeMusicPrmpt = regexp.MustCompile(`^/api/projects/([a-z0-9][a-z0-9_-]*)/episodes/([a-z0-9][a-z0-9_-]*)/music-prompt$`)
 	reEpisodeRender     = regexp.MustCompile(`^/api/projects/([a-z0-9][a-z0-9_-]*)/episodes/([a-z0-9][a-z0-9_-]*)/render$`)
 	reEpisodeVideo      = regexp.MustCompile(`^/api/projects/([a-z0-9][a-z0-9_-]*)/episodes/([a-z0-9][a-z0-9_-]*)/video$`)
 	reCharacter         = regexp.MustCompile(`^/api/characters/([a-z0-9][a-z0-9_-]*)$`)
@@ -182,7 +184,30 @@ func readJSONBody(r *http.Request, dst any) error {
 	return json.Unmarshal(body, dst)
 }
 
+func applyLocalCORS(w http.ResponseWriter, r *http.Request) {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return
+	}
+	if strings.HasPrefix(origin, "chrome-extension://") ||
+		strings.HasPrefix(origin, "http://localhost:") ||
+		strings.HasPrefix(origin, "http://127.0.0.1:") ||
+		origin == "http://localhost" ||
+		origin == "http://127.0.0.1" {
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Vary", "Origin")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+	}
+}
+
 func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request) {
+	applyLocalCORS(w, r)
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
 	urlPath := r.URL.Path
 	method := r.Method
 
@@ -531,6 +556,122 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
+	}
+
+	// GET / POST /api/projects/:projectSlug/episodes/:episodeSlug/audio-versions
+	if m := reEpisodeAudioVers.FindStringSubmatch(urlPath); m != nil {
+		projectSlug, episodeSlug := m[1], m[2]
+		switch method {
+		case http.MethodGet:
+			state, err := s.store.GetEpisodeAudioState(projectSlug, episodeSlug)
+			if err != nil {
+				writeError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":                   true,
+				"audio":                state.Audio,
+				"activeAudioVersionId": state.ActiveAudioVersionID,
+				"audioVersions":        state.AudioVersions,
+			})
+			return
+		case http.MethodPost:
+			q := r.URL.Query()
+			origName := strings.TrimSpace(q.Get("filename"))
+			if origName == "" {
+				origName = "audio.mp3"
+			}
+
+			ct := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("Content-Type"), ";")[0]))
+			extFromName := strings.TrimPrefix(strings.ToLower(filepath.Ext(origName)), ".")
+			ext := extFromName
+			if !allowedAudioExts[ext] {
+				ext = audioMIMEToExt[ct]
+			}
+			if !allowedAudioExts[ext] {
+				writeJSON(w, http.StatusBadRequest, map[string]any{
+					"ok":    false,
+					"error": "仅支持 MP3、WAV、M4A、AAC、OGG、FLAC、WebM 音频格式",
+				})
+				return
+			}
+
+			defer r.Body.Close()
+			data, err := io.ReadAll(io.LimitReader(r.Body, maxAudioUploadBytes+1))
+			if err != nil {
+				writeError(w, err)
+				return
+			}
+			if len(data) > maxAudioUploadBytes {
+				writeJSON(w, http.StatusBadRequest, map[string]any{
+					"ok":    false,
+					"error": "音频文件过大，不能超过 100MB",
+				})
+				return
+			}
+
+			var bpmPtr *int
+			if rawBpm := strings.TrimSpace(q.Get("bpm")); rawBpm != "" {
+				if v, err := strconv.Atoi(rawBpm); err == nil && v > 0 {
+					bpmPtr = &v
+				}
+			}
+			var durPtr *float64
+			if rawDur := strings.TrimSpace(q.Get("durationSec")); rawDur != "" {
+				if v, err := strconv.ParseFloat(rawDur, 64); err == nil && v > 0 {
+					durPtr = &v
+				}
+			}
+
+			av, activated, state, err := s.store.AddAudioBytes(projectSlug, episodeSlug, store.AddAudioBytesInput{
+				Data:         data,
+				Ext:          ext,
+				Filename:     origName,
+				Label:        q.Get("label"),
+				Style:        q.Get("style"),
+				BPM:          bpmPtr,
+				Note:         q.Get("note"),
+				DurationSec:  durPtr,
+				ActivateMode: q.Get("activate"),
+			})
+			if err != nil {
+				writeError(w, err)
+				return
+			}
+
+			resp := map[string]any{
+				"ok":           true,
+				"audioVersion": av,
+				"activated":    activated,
+				"size":         len(data),
+			}
+			if state != nil {
+				resp["audio"] = state.Audio
+				resp["activeAudioVersionId"] = state.ActiveAudioVersionID
+				resp["audioVersions"] = state.AudioVersions
+			}
+			writeJSON(w, http.StatusCreated, resp)
+			return
+		}
+	}
+
+	// PATCH /api/projects/:projectSlug/episodes/:episodeSlug/music-prompt
+	if m := reEpisodeMusicPrmpt.FindStringSubmatch(urlPath); m != nil && method == http.MethodPatch {
+		projectSlug, episodeSlug := m[1], m[2]
+		var mp model.MusicPromptConfig
+		if err := readJSONBody(r, &mp); err != nil {
+			writeError(w, err)
+			return
+		}
+		if err := s.store.UpdateEpisodeMusicPrompt(projectSlug, episodeSlug, &mp); err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":          true,
+			"musicPrompt": mp,
+		})
+		return
 	}
 
 	// POST / DELETE /api/projects/:projectSlug/episodes/:episodeSlug/audio

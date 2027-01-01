@@ -49,7 +49,7 @@ import {
   VolumeX,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router";
+import { useNavigate, useParams, useSearchParams } from "react-router";
 import { CharacterAvatar } from "@/components/CharacterAvatar";
 import { EpisodeCharactersPanel } from "@/components/EpisodeCharactersPanel";
 import { ExportVideoDialog } from "@/components/ExportVideoDialog";
@@ -257,6 +257,7 @@ export function EpisodeWorkspacePage() {
     episodeSlug: string;
   }>();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { projects, studioTheme, refreshProjects } = useWorkspaceContext();
 
   const playerRef = useRef<PlayerRef>(null);
@@ -271,7 +272,30 @@ export function EpisodeWorkspacePage() {
   const [jsonDraft, setJsonDraft] = useState<string>("");
   const [tab, setTab] = useState<
     "timeline" | "music-prompt" | "characters" | "json"
-  >("timeline");
+  >(() => {
+    const requested = searchParams.get("tab");
+    if (
+      requested === "timeline" ||
+      requested === "music-prompt" ||
+      requested === "characters" ||
+      requested === "json"
+    ) {
+      return requested;
+    }
+    return "timeline";
+  });
+
+  useEffect(() => {
+    const requested = searchParams.get("tab");
+    if (
+      requested === "timeline" ||
+      requested === "music-prompt" ||
+      requested === "characters" ||
+      requested === "json"
+    ) {
+      setTab(requested);
+    }
+  }, [searchParams]);
   const [cueFilter, setCueFilter] = useState<CueFilter>("all");
   const [statusText, setStatusText] = useState<string>("");
   const [exportDialogOpen, setExportDialogOpen] = useState(false);

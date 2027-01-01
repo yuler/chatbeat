@@ -128,3 +128,121 @@ func TestHTTPAPI_CRUDAndScriptFlow(t *testing.T) {
 	}
 	resp.Body.Close()
 }
+
+func TestHTTPAPI_AtomicAudioVersionsAndMusicPrompt(t *testing.T) {
+	root := t.TempDir()
+	st, err := store.Open(root, filepath.Join(root, "storage"), "")
+	if err != nil {
+		t.Fatalf("Open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	srv := New(Options{Store: st})
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	resp, err := http.Post(ts.URL+"/api/projects", "application/json", bytes.NewBufferString(`{"name":"P","slug":"p1"}`))
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create project failed: %v", err)
+	}
+	resp.Body.Close()
+
+	resp, err = http.Post(ts.URL+"/api/projects/p1/episodes", "application/json", bytes.NewBufferString(`{"title":"E1","slug":"e1"}`))
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create episode failed: %v", err)
+	}
+	resp.Body.Close()
+
+	// PATCH music-prompt atomically
+	patchReq, _ := http.NewRequest(
+		http.MethodPatch,
+		ts.URL+"/api/projects/p1/episodes/e1/music-prompt",
+		bytes.NewBufferString(`{"bpm":108,"style":"极简重拍","prompt":"Mandarin rap","lyrics":"[Verse 1]\n你好世界"}`),
+	)
+	patchReq.Header.Set("Content-Type", "application/json")
+	resp, err = http.DefaultClient.Do(patchReq)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("patch music-prompt failed: %v, status=%d", err, resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	// 1st atomic audio upload (activate=auto -> should activate because episode has no audio yet)
+	req1, _ := http.NewRequest(
+		http.MethodPost,
+		ts.URL+"/api/projects/p1/episodes/e1/audio-versions?filename=track1.mp3&style=Pop-Rap&bpm=120&note=from+gemini&durationSec=72.5&activate=auto",
+		bytes.NewBufferString("fake-mp3-1"),
+	)
+	req1.Header.Set("Content-Type", "audio/mpeg")
+	resp, err = http.DefaultClient.Do(req1)
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("upload audio-version 1 failed: %v, status=%d", err, resp.StatusCode)
+	}
+	var res1 struct {
+		OK                   bool                 `json:"ok"`
+		Activated            bool                 `json:"activated"`
+		ActiveAudioVersionID string               `json:"activeAudioVersionId"`
+		AudioVersion         model.AudioVersion   `json:"audioVersion"`
+		AudioVersions        []model.AudioVersion `json:"audioVersions"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res1); err != nil {
+		t.Fatalf("decode res1: %v", err)
+	}
+	resp.Body.Close()
+	if !res1.Activated || res1.AudioVersion.Version != 1 || res1.ActiveAudioVersionID != res1.AudioVersion.ID {
+		t.Fatalf("expected v1 auto-activated, got %+v", res1)
+	}
+
+	// 2nd atomic audio upload (activate=auto -> should NOT override active v1)
+	req2, _ := http.NewRequest(
+		http.MethodPost,
+		ts.URL+"/api/projects/p1/episodes/e1/audio-versions?filename=track2.mp3&activate=auto",
+		bytes.NewBufferString("fake-mp3-2"),
+	)
+	req2.Header.Set("Content-Type", "audio/mpeg")
+	resp, err = http.DefaultClient.Do(req2)
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("upload audio-version 2 failed: %v, status=%d", err, resp.StatusCode)
+	}
+	var res2 struct {
+		Activated            bool                 `json:"activated"`
+		ActiveAudioVersionID string               `json:"activeAudioVersionId"`
+		AudioVersion         model.AudioVersion   `json:"audioVersion"`
+		AudioVersions        []model.AudioVersion `json:"audioVersions"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res2); err != nil {
+		t.Fatalf("decode res2: %v", err)
+	}
+	resp.Body.Close()
+	if res2.Activated {
+		t.Fatalf("expected v2 NOT to override existing active audio, got %+v", res2)
+	}
+	if res2.AudioVersion.Version != 2 || len(res2.AudioVersions) != 2 || res2.ActiveAudioVersionID != res1.AudioVersion.ID {
+		t.Fatalf("unexpected v2 state: %+v", res2)
+	}
+
+	// GET audio-versions
+	resp, err = http.Get(ts.URL + "/api/projects/p1/episodes/e1/audio-versions")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("get audio-versions failed: %v, status=%d", err, resp.StatusCode)
+	}
+	var state struct {
+		AudioVersions []model.AudioVersion `json:"audioVersions"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&state)
+	resp.Body.Close()
+	if len(state.AudioVersions) != 2 {
+		t.Fatalf("expected 2 audio versions, got %d", len(state.AudioVersions))
+	}
+
+	// Verify music_prompt and scenes were preserved intact
+	resp, err = http.Get(ts.URL + "/api/projects/p1/episodes/e1/script")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("get script failed: %v", err)
+	}
+	var full model.EpisodeScript
+	_ = json.NewDecoder(resp.Body).Decode(&full)
+	resp.Body.Close()
+	if full.MusicPrompt == nil || full.MusicPrompt.Prompt != "Mandarin rap" || len(full.Scenes) == 0 {
+		t.Fatalf("expected musicPrompt and starter scenes preserved, got %+v", full)
+	}
+}

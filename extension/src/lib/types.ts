@@ -1,0 +1,132 @@
+import type { AudioVersion, EpisodeScript, MusicPromptConfig } from "@chatbeat/shared";
+
+export interface EpisodeSummaryItem {
+  projectSlug: string;
+  slug: string;
+  title: string;
+  theme: "light" | "dark";
+  durationSec: number;
+  sceneCount: number;
+  hasVideo?: boolean;
+  updatedAt?: string;
+}
+
+export interface ProjectListItem {
+  slug: string;
+  name: string;
+  description?: string;
+  episodes: EpisodeSummaryItem[];
+}
+
+export interface EpisodeAudioStateResponse {
+  ok: boolean;
+  audio: string;
+  activeAudioVersionId: string;
+  audioVersions: AudioVersion[];
+}
+
+export interface UploadAudioVersionResponse {
+  ok: boolean;
+  audioVersion: AudioVersion;
+  activated: boolean;
+  size: number;
+  audio?: string;
+  activeAudioVersionId?: string;
+  audioVersions?: AudioVersion[];
+}
+
+export interface ExtensionPrefs {
+  apiUrl: string;
+  webUrl: string;
+  selectedProjectSlug: string;
+  selectedEpisodeSlug: string;
+  batchCount: number;
+  autoNewChat: boolean;
+}
+
+export interface FlowMusicSelectorHealth {
+  ok: boolean;
+  isFlowMusicPage: boolean;
+  editorFound: boolean;
+  composerAreaFound: boolean;
+  chatUrl: string;
+  warnings: string[];
+}
+
+export interface ResponseTurnSnapshot {
+  turnCount: number;
+  lastTurnKey: string;
+}
+
+export interface DetectedAudioTrack {
+  /** Deduplication key (canonicalized URL or element signature) */
+  key: string;
+  /** Direct URL if available (https://, blob:, data:) */
+  src: string;
+  /** Suggested filename */
+  filename: string;
+  /** MIME type if known */
+  mimeType: string;
+  /** Duration in seconds if readable from HTMLAudioElement */
+  durationSec?: number;
+  /** Whether the track comes from a download button without direct audio src */
+  requiresDownloadClick?: boolean;
+  /** Index of the card / download button in the turn for fallback click */
+  downloadButtonIndex?: number;
+  /** Human-readable title/label scraped near the player */
+  title?: string;
+}
+
+export interface FetchedAudioPayload {
+  base64: string;
+  mimeType: string;
+  filename: string;
+  size: number;
+}
+
+export interface WaitForAudioResult {
+  ok: boolean;
+  tracks: DetectedAudioTrack[];
+  chatUrl: string;
+  error?: string;
+  aborted?: boolean;
+}
+
+export type ContentMessage =
+  | { type: "HEALTH_CHECK" }
+  | { type: "START_NEW_CHAT" }
+  | { type: "INJECT_COMPOSER"; text: string }
+  | { type: "SUBMIT_COMPOSER" }
+  | { type: "SCAN_AUDIO_TRACKS" }
+  | {
+      type: "WAIT_FOR_NEW_AUDIO";
+      baselineKeys: string[];
+      baselineTurn: ResponseTurnSnapshot;
+      timeoutMs?: number;
+      settleMs?: number;
+    }
+  | { type: "ABORT_WAIT_AUDIO" }
+  | { type: "FETCH_AUDIO_AS_BASE64"; src: string; filename?: string }
+  | { type: "TRIGGER_AUDIO_DOWNLOAD"; downloadButtonIndex: number };
+
+export type BatchPauseDecision = "retry" | "skip" | "abort";
+
+export interface BatchStepProgress {
+  phase:
+    | "idle"
+    | "new-chat"
+    | "inject"
+    | "submit"
+    | "waiting"
+    | "uploading"
+    | "paused"
+    | "done"
+    | "aborted";
+  currentRound: number;
+  totalRounds: number;
+  uploadedCount: number;
+  message: string;
+  error?: string;
+}
+
+export type { AudioVersion, EpisodeScript, MusicPromptConfig };

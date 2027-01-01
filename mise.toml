@@ -108,3 +108,73 @@ run = "go test -v ./..."
 description = "Clean Go CLI build artifacts"
 dir = "cli"
 run = "rm -rf dist"
+
+# ─── Extension (Chrome MV3) ──────────────────────────────────────────────────
+
+[tasks."extension:dev"]
+description = "Watch and rebuild Chrome extension to extension/dist"
+dir = "extension"
+run = "bun run dev"
+
+[tasks."extension:build"]
+description = "Typecheck and build Chrome extension to extension/dist"
+dir = "extension"
+run = "bun run build"
+
+[tasks."extension:test"]
+description = "Run Chrome extension unit tests"
+dir = "extension"
+run = "bun run test"
+
+[tasks."extension:typecheck"]
+description = "Typecheck Chrome extension"
+dir = "extension"
+run = "bun run typecheck"
+
+[tasks."extension:clean"]
+description = "Clean Chrome extension build artifacts"
+dir = "extension"
+run = "bun run clean"
+
+[tasks."extension:install"]
+description = "Build extension, copy dist path to clipboard, and show Chrome load-unpacked steps"
+depends = ["extension:build"]
+run = """
+DIST_DIR="$PWD/extension/dist"
+if command -v pbcopy >/dev/null 2>&1; then
+  printf "%s" "$DIST_DIR" | pbcopy
+  echo "Copied unpacked extension path to clipboard:"
+else
+  echo "Unpacked extension path:"
+fi
+echo "  $DIST_DIR"
+echo ""
+echo "Load in Chrome / Arc / Brave / Edge:"
+echo "  1. Open chrome://extensions (enable Developer mode)"
+echo "  2. Click 'Load unpacked' -> press Cmd+Shift+G -> Paste path -> Select"
+echo "  3. Open https://www.flowmusic.app/ and click the ChatBeat Flow Music icon"
+"""
+
+[tasks."extension:launch"]
+description = "Launch isolated Chrome test profile with extension pre-loaded on flowmusic.app"
+depends = ["extension:build"]
+run = """
+DIST_DIR="$PWD/extension/dist"
+PROFILE_DIR="$PWD/storage/chrome-extension-profile"
+mkdir -p "$PROFILE_DIR"
+CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+if [ ! -x "$CHROME_BIN" ]; then
+  CHROME_BIN="$(command -v google-chrome || command -v chromium || true)"
+fi
+if [ -z "$CHROME_BIN" ]; then
+  echo "Error: Google Chrome / Chromium not found." >&2
+  exit 1
+fi
+echo "Launching Chrome with extension: $DIST_DIR"
+echo "Isolated profile: $PROFILE_DIR"
+"$CHROME_BIN" \
+  --user-data-dir="$PROFILE_DIR" \
+  --load-extension="$DIST_DIR" \
+  --no-first-run \
+  "https://www.flowmusic.app/" >/dev/null 2>&1 &
+"""

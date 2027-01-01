@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ChatBeat Flow Music</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div id="app" class="app">
+      <header class="header">
+        <div class="brand">
+          <img src="icons/icon-32.png" alt="ChatBeat" class="brand-icon" />
+          <div class="brand-text">
+            <div class="brand-title">ChatBeat Music</div>
+            <div id="api-status" class="status-pill status-checking">连接中...</div>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button id="btn-refresh" class="btn btn-ghost btn-xs" title="刷新项目与剧集">刷新</button>
+          <button id="btn-settings" class="btn btn-ghost btn-xs" title="服务地址设置">设置</button>
+        </div>
+      </header>
+
+      <section id="settings-drawer" class="card settings-drawer hidden">
+        <div class="field">
+          <label for="input-api-url">ChatBeat API 地址</label>
+          <input id="input-api-url" type="url" placeholder="http://127.0.0.1:4310" />
+        </div>
+        <div class="field">
+          <label for="input-web-url">Website 对比地址</label>
+          <input id="input-web-url" type="url" placeholder="http://localhost:5173" />
+        </div>
+        <div class="row-end">
+          <button id="btn-save-settings" class="btn btn-primary btn-xs">保存并重连</button>
+        </div>
+      </section>
+
+      <section id="page-banner" class="banner banner-warn hidden"></section>
+
+      <section class="card">
+        <div class="card-header">
+          <span class="card-title">目标剧集</span>
+          <button id="btn-open-website" class="btn btn-outline btn-xs" disabled>去 Website 对比 ↗</button>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="select-project">项目</label>
+            <select id="select-project"></select>
+          </div>
+          <div class="field">
+            <label for="select-episode">剧集</label>
+            <select id="select-episode"></select>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <span class="card-title">音乐 Prompt & 歌词</span>
+          <div class="header-actions">
+            <span id="badge-bpm" class="badge hidden"></span>
+            <button id="btn-copy-prompt" class="btn btn-ghost btn-xs">复制</button>
+            <button id="btn-save-prompt" class="btn btn-outline btn-xs" disabled>同步保存到剧集</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="select-preset">临时切换风格预设（默认仅本次发送生效）</label>
+          <select id="select-preset">
+            <option value="">保持当前剧集 Prompt</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="textarea-prompt">风格提示词 (Style Prompt)</label>
+          <textarea id="textarea-prompt" rows="4" placeholder="选择剧集后自动加载，或套用上方风格预设..."></textarea>
+        </div>
+
+        <div class="field">
+          <label for="textarea-lyrics">歌词 (Lyrics)</label>
+          <textarea id="textarea-lyrics" rows="6" placeholder="[Verse 1]&#10;..."></textarea>
+        </div>
+      </section>
+
+      <section class="card card-accent">
+        <div class="card-header">
+          <span class="card-title">批量生成并回填</span>
+          <div class="count-pills" id="batch-count-pills">
+            <button type="button" class="pill" data-count="1">1 首</button>
+            <button type="button" class="pill active" data-count="2">2 首</button>
+            <button type="button" class="pill" data-count="3">3 首</button>
+          </div>
+        </div>
+
+        <div class="checkbox-row">
+          <label class="checkbox-label">
+            <input id="chk-new-chat" type="checkbox" checked />
+            <span>每轮快速新建对话 (New Chat)</span>
+          </label>
+        </div>
+
+        <div class="action-row">
+          <button id="btn-start-batch" class="btn btn-primary btn-full" disabled>
+            一键生成并回填
+          </button>
+          <button id="btn-abort-batch" class="btn btn-danger hidden">终止</button>
+        </div>
+
+        <div id="batch-status" class="batch-status hidden">
+          <div id="batch-status-text" class="batch-status-text"></div>
+          <div id="batch-error-text" class="batch-error-text hidden"></div>
+          <div id="batch-pause-actions" class="pause-actions hidden">
+            <button id="btn-pause-retry" class="btn btn-primary btn-xs">重试当前轮</button>
+            <button id="btn-pause-skip" class="btn btn-outline btn-xs">跳过继续</button>
+            <button id="btn-pause-abort" class="btn btn-danger btn-xs">终止任务</button>
+          </div>
+        </div>
+
+        <details class="fallback-details">
+          <summary>手动分步兜底（页面改版时使用）</summary>
+          <div class="fallback-grid">
+            <button id="btn-step-new-chat" class="btn btn-outline btn-xs">1. 新建对话</button>
+            <button id="btn-step-inject" class="btn btn-outline btn-xs">2. 填入 Prompt</button>
+            <button id="btn-step-submit" class="btn btn-outline btn-xs">3. 提交生成</button>
+            <button id="btn-step-capture" class="btn btn-outline btn-xs">4. 抓取本页音频回填</button>
+          </div>
+          <div class="fallback-upload">
+            <input id="input-local-audio" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.webm" multiple class="hidden" />
+            <button id="btn-local-upload" class="btn btn-ghost btn-xs btn-full">
+              或从本机选择刚下载的音频回填...
+            </button>
+          </div>
+        </details>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <span class="card-title">已回填配乐版本</span>
+          <span id="versions-count" class="badge">0 首</span>
+        </div>
+        <div id="versions-list" class="versions-list">
+          <div class="empty-hint">暂无配乐版本</div>
+        </div>
+      </section>
+
+      <div id="toast" class="toast hidden"></div>
+    </div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

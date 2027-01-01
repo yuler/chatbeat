@@ -1128,3 +1128,273 @@ func (s *Store) DeleteAudio(ref, versionID string) (*model.AudioVersion, error) 
 	}
 	return &target, nil
 }
+
+// AddAudioBytesInput specifies parameters for atomically saving uploaded audio bytes and appending an AudioVersion.
+type AddAudioBytesInput struct {
+	Data         []byte
+	Ext          string
+	Filename     string
+	Label        string
+	Style        string
+	BPM          *int
+	Note         string
+	DurationSec  *float64
+	ActivateMode string // "auto" (default: activate only when episode has no audio), "always", "never"
+}
+
+// EpisodeAudioState summarizes an episode's audio track selection and versions.
+type EpisodeAudioState struct {
+	Audio                string               `json:"audio"`
+	ActiveAudioVersionID string               `json:"activeAudioVersionId"`
+	AudioVersions        []model.AudioVersion `json:"audioVersions"`
+}
+
+// GetEpisodeAudioState returns only the audio selection and audio_versions for an episode.
+func (s *Store) GetEpisodeAudioState(projectSlug, episodeSlug string) (*EpisodeAudioState, error) {
+	var state EpisodeAudioState
+	err := s.db.QueryRow(`
+		SELECT audio, active_audio_version_id
+		FROM episodes
+		WHERE project_slug = ? AND slug = ?
+	`, projectSlug, episodeSlug).Scan(&state.Audio, &state.ActiveAudioVersionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("episode %s/%s: %w", projectSlug, episodeSlug, ErrNotFound)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	rows, err := s.db.Query(`
+		SELECT id, version, label, src, filename, style, bpm, note, duration_sec, created_at
+		FROM audio_versions
+		WHERE project_slug = ? AND episode_slug = ?
+		ORDER BY version ASC, created_at ASC
+	`, projectSlug, episodeSlug)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	versions := make([]model.AudioVersion, 0)
+	for rows.Next() {
+		var av model.AudioVersion
+		var bpm sql.NullInt64
+		var dur sql.NullFloat64
+		if err := rows.Scan(
+			&av.ID, &av.Version, &av.Label, &av.Src,
+			&av.Filename, &av.Style, &bpm, &av.Note, &dur, &av.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		if bpm.Valid {
+			v := int(bpm.Int64)
+			av.BPM = &v
+		}
+		if dur.Valid {
+			v := dur.Float64
+			av.DurationSec = &v
+		}
+		versions = append(versions, av)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	state.AudioVersions = versions
+	return &state, nil
+}
+
+// AddAudioBytes atomically saves uploaded audio bytes to storage/audio/ and appends a row to audio_versions
+// without touching scenes_json, lyrics_json, or music_prompt_json.
+func (s *Store) AddAudioBytes(projectSlug, episodeSlug string, in AddAudioBytesInput) (*model.AudioVersion, bool, *EpisodeAudioState, error) {
+	ext := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(in.Ext)), ".")
+	if !allowedAudioExts[ext] {
+		return nil, false, nil, fmt.Errorf("unsupported audio format %q: %w", ext, ErrInvalid)
+	}
+	if len(in.Data) == 0 {
+		return nil, false, nil, fmt.Errorf("audio file is empty: %w", ErrInvalid)
+	}
+	if len(in.Data) > maxAudioBytes {
+		return nil, false, nil, fmt.Errorf("audio file exceeds 100MB limit: %w", ErrInvalid)
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, false, nil, err
+	}
+
+	var currentAudio, currentActiveID, musicPromptRaw string
+	err = tx.QueryRow(`
+		SELECT audio, active_audio_version_id, music_prompt_json
+		FROM episodes
+		WHERE project_slug = ? AND slug = ?
+	`, projectSlug, episodeSlug).Scan(&currentAudio, &currentActiveID, &musicPromptRaw)
+	if errors.Is(err, sql.ErrNoRows) {
+		_ = tx.Rollback()
+		return nil, false, nil, fmt.Errorf("episode %s/%s: %w", projectSlug, episodeSlug, ErrNotFound)
+	}
+	if err != nil {
+		_ = tx.Rollback()
+		return nil, false, nil, err
+	}
+
+	var maxVersion int
+	if err := tx.QueryRow(`
+		SELECT COALESCE(MAX(version), 0)
+		FROM audio_versions
+		WHERE project_slug = ? AND episode_slug = ?
+	`, projectSlug, episodeSlug).Scan(&maxVersion); err != nil {
+		_ = tx.Rollback()
+		return nil, false, nil, err
+	}
+
+	nextVersion := maxVersion + 1
+	shortID := randomHex(3)
+	storedFilename := fmt.Sprintf("%smusic-v%d-%s.%s", episodeAssetPrefix(projectSlug, episodeSlug), nextVersion, shortID, ext)
+	if err := os.MkdirAll(s.AudioDir(), 0o755); err != nil {
+		_ = tx.Rollback()
+		return nil, false, nil, err
+	}
+	dst := filepath.Join(s.AudioDir(), storedFilename)
+	if err := os.WriteFile(dst, in.Data, 0o644); err != nil {
+		_ = tx.Rollback()
+		return nil, false, nil, err
+	}
+
+	var mp *model.MusicPromptConfig
+	if strings.TrimSpace(musicPromptRaw) != "" {
+		var parsed model.MusicPromptConfig
+		if err := json.Unmarshal([]byte(musicPromptRaw), &parsed); err == nil {
+			mp = &parsed
+		}
+	}
+
+	style := strings.TrimSpace(in.Style)
+	bpm := in.BPM
+	if mp != nil {
+		if style == "" {
+			style = mp.Style
+		}
+		if bpm == nil {
+			bpm = mp.BPM
+		}
+	}
+
+	label := strings.TrimSpace(in.Label)
+	if label == "" {
+		label = fmt.Sprintf("V%d", nextVersion)
+		if style != "" {
+			label = fmt.Sprintf("V%d · %s", nextVersion, style)
+		}
+	}
+
+	filename := strings.TrimSpace(in.Filename)
+	if filename == "" {
+		filename = storedFilename
+	}
+
+	now := nowISO()
+	av := model.AudioVersion{
+		ID:          fmt.Sprintf("v%d-%s", nextVersion, shortID),
+		Version:     nextVersion,
+		Label:       label,
+		Src:         "audio/" + storedFilename,
+		Filename:    filename,
+		Style:       style,
+		BPM:         bpm,
+		Note:        strings.TrimSpace(in.Note),
+		DurationSec: in.DurationSec,
+		CreatedAt:   now,
+	}
+
+	var bpmNull sql.NullInt64
+	if av.BPM != nil {
+		bpmNull = sql.NullInt64{Int64: int64(*av.BPM), Valid: true}
+	}
+	var durNull sql.NullFloat64
+	if av.DurationSec != nil {
+		durNull = sql.NullFloat64{Float64: *av.DurationSec, Valid: true}
+	}
+
+	if _, err := tx.Exec(`
+		INSERT INTO audio_versions (
+			project_slug, episode_slug, id, version, label, src,
+			filename, style, bpm, note, duration_sec, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`,
+		projectSlug, episodeSlug, av.ID, av.Version, av.Label, av.Src,
+		av.Filename, av.Style, bpmNull, av.Note, durNull, av.CreatedAt,
+	); err != nil {
+		_ = tx.Rollback()
+		_ = os.Remove(dst)
+		return nil, false, nil, err
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(in.ActivateMode))
+	shouldActivate := false
+	switch mode {
+	case "always":
+		shouldActivate = true
+	case "never":
+		shouldActivate = false
+	default: // "auto"
+		shouldActivate = strings.TrimSpace(currentAudio) == "" && strings.TrimSpace(currentActiveID) == ""
+	}
+
+	if shouldActivate {
+		if _, err := tx.Exec(`
+			UPDATE episodes
+			SET audio = ?, active_audio_version_id = ?, updated_at = ?
+			WHERE project_slug = ? AND slug = ?
+		`, av.Src, av.ID, now, projectSlug, episodeSlug); err != nil {
+			_ = tx.Rollback()
+			_ = os.Remove(dst)
+			return nil, false, nil, err
+		}
+	} else {
+		if _, err := tx.Exec(`
+			UPDATE episodes
+			SET updated_at = ?
+			WHERE project_slug = ? AND slug = ?
+		`, now, projectSlug, episodeSlug); err != nil {
+			_ = tx.Rollback()
+			_ = os.Remove(dst)
+			return nil, false, nil, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		_ = os.Remove(dst)
+		return nil, false, nil, err
+	}
+
+	state, err := s.GetEpisodeAudioState(projectSlug, episodeSlug)
+	if err != nil {
+		return &av, shouldActivate, nil, nil
+	}
+	return &av, shouldActivate, state, nil
+}
+
+// UpdateEpisodeMusicPrompt atomically updates only music_prompt_json for an episode.
+func (s *Store) UpdateEpisodeMusicPrompt(projectSlug, episodeSlug string, mp *model.MusicPromptConfig) error {
+	exists, err := s.episodeExists(projectSlug, episodeSlug)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return fmt.Errorf("episode %s/%s: %w", projectSlug, episodeSlug, ErrNotFound)
+	}
+	raw := ""
+	if mp != nil {
+		b, err := json.Marshal(mp)
+		if err != nil {
+			return err
+		}
+		raw = string(b)
+	}
+	_, err = s.db.Exec(`
+		UPDATE episodes
+		SET music_prompt_json = ?, updated_at = ?
+		WHERE project_slug = ? AND slug = ?
+	`, raw, nowISO(), projectSlug, episodeSlug)
+	return err
+}

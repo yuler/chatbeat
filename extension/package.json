@@ -1,0 +1,22 @@
+{
+  "name": "@chatbeat/extension",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun run scripts/build.ts --watch",
+    "build": "bun run typecheck && bun run scripts/build.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "@chatbeat/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.2.5",
+    "@types/chrome": "^0.1.24",
+    "happy-dom": "^21.0.4",
+    "typescript": "^5.8.2"
+  }
+}

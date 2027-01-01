@@ -13,13 +13,14 @@ import {
   Pause,
   Pencil,
   Play,
+  RefreshCw,
   RotateCcw,
   Trash2,
   Upload,
   VolumeX,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import gfmIcon from "@/assets/gfm-icon-4c.png";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -260,6 +261,10 @@ export function MusicPromptPanel({
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [refreshingAudio, setRefreshingAudio] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const scriptRef = useRef(script);
+  scriptRef.current = script;
 
   // Standalone audio audition state
   const [auditionId, setAuditionId] = useState<string | null>(null);
@@ -295,6 +300,77 @@ export function MusicPromptPanel({
   );
 
   const hasLegacyExternalAudio = Boolean(script.audio && !activeVersion);
+
+  const handleRefreshAudioVersions = useCallback(
+    async (silent = false) => {
+      if (!silent) setRefreshingAudio(true);
+      try {
+        const remote = await api.episodes.getAudioVersions(projectSlug, episodeSlug);
+        const latest = scriptRef.current;
+        const localVersions = latest.audioVersions ?? [];
+        const localIds = new Set(localVersions.map((v) => v.id));
+        const remoteVersions = remote.audioVersions ?? [];
+
+        const addedVersions = remoteVersions.filter((v) => !localIds.has(v.id));
+        const changed =
+          addedVersions.length > 0 ||
+          remoteVersions.length !== localVersions.length ||
+          remoteVersions.some((v, idx) => localVersions[idx]?.id !== v.id);
+
+        if (changed) {
+          const shouldAdoptRemoteActive = !latest.audio && Boolean(remote.audio);
+          onChangeScript({
+            ...latest,
+            audioVersions: remoteVersions,
+            ...(shouldAdoptRemoteActive
+              ? {
+                  audio: remote.audio,
+                  activeAudioVersionId: remote.activeAudioVersionId || undefined,
+                }
+              : {}),
+          });
+          if (addedVersions.length > 0) {
+            setSyncNotice(`检测到 ${addedVersions.length} 首新回填配乐，已平滑合并到版本列表`);
+          } else if (!silent) {
+            setSyncNotice("配乐版本列表已同步为最新状态");
+          }
+        } else if (!silent) {
+          setSyncNotice("当前已是最新配乐版本");
+        }
+      } catch (err) {
+        if (!silent) {
+          setUploadError(
+            `刷新配乐版本失败：${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      } finally {
+        if (!silent) setRefreshingAudio(false);
+      }
+    },
+    [projectSlug, episodeSlug, onChangeScript],
+  );
+
+  // Auto-refresh audio versions when user returns to this browser tab (e.g. after extension ingest)
+  useEffect(() => {
+    const onFocus = () => {
+      void handleRefreshAudioVersions(true);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void handleRefreshAudioVersions(true);
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [handleRefreshAudioVersions]);
+
+  useEffect(() => {
+    setSyncNotice(null);
+  }, [projectSlug, episodeSlug]);
 
   // Stop standalone audition if left video player starts playing
   useEffect(() => {
@@ -679,6 +755,16 @@ export function MusicPromptPanel({
 
           <div className="flex shrink-0 items-center gap-1.5">
             <Button
+              variant="outline"
+              size="xs"
+              disabled={refreshingAudio}
+              onClick={() => void handleRefreshAudioVersions(false)}
+              title="从本地服务拉取插件新回填的配乐版本（不覆盖当前剧本草稿）"
+            >
+              <RefreshCw className={cn("size-3", refreshingAudio && "animate-spin")} />
+              刷新
+            </Button>
+            <Button
               variant={!script.audio ? "secondary" : "outline"}
               size="xs"
               disabled={!script.audio}
@@ -702,6 +788,19 @@ export function MusicPromptPanel({
             </Button>
           </div>
         </div>
+
+        {syncNotice && (
+          <div className="flex items-center justify-between gap-2 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-700 dark:text-emerald-300">
+            <span>{syncNotice}</span>
+            <button
+              type="button"
+              onClick={() => setSyncNotice(null)}
+              className="cursor-pointer opacity-70 hover:opacity-100"
+            >
+              <X className="size-3" />
+            </button>
+          </div>
+        )}
 
         {uploadError && (
           <div className="flex items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive">
