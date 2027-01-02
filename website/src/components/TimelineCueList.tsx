@@ -108,6 +108,8 @@ interface TimelineCueListProps {
   cueItemRefs: RefObject<Map<string, HTMLDivElement>>;
   onUserScroll: () => void;
   onSeekCue: (time: number) => void;
+  onSelectCue?: (cue: CueItem) => void;
+  onSelectScene?: (group: TimelineGroup) => void;
   resolvedParticipants: Record<string, Participant>;
   episodeBaseUrl: string;
   activeStageMode: StageMode;
@@ -141,6 +143,8 @@ export function TimelineCueList({
   cueItemRefs,
   onUserScroll,
   onSeekCue,
+  onSelectCue,
+  onSelectScene,
   resolvedParticipants,
   episodeBaseUrl,
   activeStageMode,
@@ -215,7 +219,10 @@ export function TimelineCueList({
                 scene={scene}
                 firstSceneId={firstSceneId}
                 resolvedTransitions={resolvedTransitions}
-                onSeek={() => onSeekCue(group.startTime)}
+                onSeek={() => {
+                  onSeekCue(group.startTime);
+                  onSelectScene?.(group);
+                }}
                 onChangeSceneTransition={onChangeSceneTransition}
                 onRerollSceneTransition={onRerollSceneTransition}
               />
@@ -241,7 +248,10 @@ export function TimelineCueList({
                     resolvedLyricStyles={resolvedLyricStyles}
                     directedMessageMap={directedMessageMap}
                     memes={memes}
-                    onSeek={() => onSeekCue(cue.time)}
+                    onSeek={() => {
+                      onSeekCue(cue.time);
+                      onSelectCue?.(cue);
+                    }}
                     onToggleAdjust={() =>
                       setAdjustKey((prev) => (prev === cue.key ? null : cue.key))
                     }
@@ -502,7 +512,7 @@ function CueRow({
           }
         }}
         className={cn(
-          "flex w-full cursor-pointer items-start gap-2 rounded-md border px-3 py-2 text-left text-xs transition-colors max-md:flex-wrap",
+          "flex w-full cursor-pointer items-start gap-2 rounded-md border px-2.5 py-2 text-left text-xs transition-colors max-md:flex-wrap",
           isHighlighted
             ? "border-foreground bg-accent font-medium text-foreground shadow-xs"
             : isPassed
@@ -510,7 +520,7 @@ function CueRow({
               : "border-border bg-card text-foreground/90 hover:bg-muted/70",
         )}
       >
-        <div className="flex w-[108px] shrink-0 items-center gap-1.5 pt-0.5 max-md:w-auto max-md:max-w-[42%]">
+        <div className="flex w-[92px] shrink-0 items-center gap-1.5 pt-0.5 max-md:w-auto max-md:max-w-[42%]">
           {cue.kind === "message" && cue.senderId ? (
             isConsecutiveSameSender ? (
               <span aria-hidden="true" className="h-6 w-full" />
@@ -575,7 +585,9 @@ function CueRow({
         </span>
 
         <div className="min-w-0 flex-1 max-md:order-last max-md:basis-full">
-          <div className="truncate max-md:whitespace-normal">{cue.label}</div>
+          <div className="line-clamp-2 break-words leading-snug max-md:line-clamp-none">
+            {cue.label}
+          </div>
           {tags.length > 0 ? (
             <div className="mt-1 flex flex-wrap gap-1">
               {tags.map((tag) => (

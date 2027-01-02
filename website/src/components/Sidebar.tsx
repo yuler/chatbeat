@@ -14,6 +14,7 @@ import {
   MoreHorizontal,
   Pencil,
   Plus,
+  Search,
   Trash2,
   Users,
 } from "lucide-react";
@@ -22,23 +23,16 @@ import { NotificationBellPanel } from "@/components/NotificationBellPanel";
 import { ProjectSwitcher } from "@/components/ProjectSwitcher";
 import { Button } from "@/components/ui/button";
 import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Input } from "@/components/ui/input";
-import { ShortcutKbd } from "@/components/ui/kbd";
+import { ShortcutKbd, ShortcutToken } from "@/components/ui/kbd";
 import type { StudioNotificationItem } from "@/hooks/useStudioNotifications";
 import {
+  openCommandPalette,
   toggleShortcutHelpOpen,
   useShowKbdHints,
 } from "@/hooks/useShortcutStore";
@@ -72,11 +66,7 @@ interface SidebarProps {
     project: ProjectWithEpisodes,
     cloneFrom?: { projectSlug: string; episodeSlug: string },
   ) => void;
-  onRenameEpisode: (
-    projectSlug: string,
-    episodeSlug: string,
-    title: string,
-  ) => Promise<void>;
+  onOpenRenameEpisode: (projectSlug: string, episode: EpisodeSummary) => void;
   onDeleteEpisode: (
     projectSlug: string,
     episode: EpisodeSummary,
@@ -105,12 +95,9 @@ export function Sidebar({
   onSelectEpisode,
   onOpenCreateProject,
   onOpenCreateEpisode,
-  onRenameEpisode,
+  onOpenRenameEpisode,
   onDeleteEpisode,
 }: SidebarProps) {
-  const [renamingEp, setRenamingEp] = useState<EpisodeSummary | null>(null);
-  const [renameDraft, setRenameDraft] = useState("");
-  const [renaming, setRenaming] = useState(false);
   const [showKbd, setShowKbd] = useShowKbdHints();
   const [apiVersion, setApiVersion] = useState<string | null>(null);
   const [copiedVersion, setCopiedVersion] = useState(false);
@@ -163,23 +150,6 @@ export function Sidebar({
     }
   };
 
-  const openRenameDialog = (ep: EpisodeSummary) => {
-    setRenamingEp(ep);
-    setRenameDraft(ep.title);
-  };
-
-  const handleRenameSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeProject || !renamingEp || !renameDraft.trim()) return;
-    setRenaming(true);
-    try {
-      await onRenameEpisode(activeProject.slug, renamingEp.slug, renameDraft.trim());
-      setRenamingEp(null);
-    } finally {
-      setRenaming(false);
-    }
-  };
-
   return (
     <aside className="flex h-full w-full shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground select-none">
       <ProjectSwitcher
@@ -190,6 +160,21 @@ export function Sidebar({
         onOpenLobby={onOpenLobby}
         onOpenCreateProject={onOpenCreateProject}
       />
+
+      <div className="shrink-0 border-b border-sidebar-border px-2.5 py-2">
+        <button
+          type="button"
+          onClick={openCommandPalette}
+          title={withShortcutTitle("快速操作与搜索", "mod+K")}
+          className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-md border border-sidebar-border bg-background/70 px-2 text-xs text-muted-foreground shadow-2xs transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+        >
+          <Search className="size-3.5 shrink-0 opacity-75" />
+          <span className="min-w-0 flex-1 truncate text-left">
+            搜索或命令...
+          </span>
+          <ShortcutToken token="mod+K" />
+        </button>
+      </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-2.5 py-3">
         {activeProject ? (
@@ -287,7 +272,11 @@ export function Sidebar({
                           <MoreHorizontal className="size-3.5" />
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
-                          <DropdownMenuItem onClick={() => openRenameDialog(ep)}>
+                          <DropdownMenuItem
+                            onClick={() =>
+                              onOpenRenameEpisode(activeProject.slug, ep)
+                            }
+                          >
                             <Pencil />
                             重命名
                           </DropdownMenuItem>
@@ -463,41 +452,6 @@ export function Sidebar({
           </div>
         </div>
       </div>
-
-      {/* Rename Episode Dialog */}
-      <Dialog
-        open={Boolean(renamingEp)}
-        onOpenChange={(open) => {
-          if (!open) setRenamingEp(null);
-        }}
-      >
-        <DialogContent className="max-w-sm">
-          <DialogHeader>
-            <DialogTitle>重命名剧集</DialogTitle>
-          </DialogHeader>
-          <form onSubmit={handleRenameSubmit} className="mt-3 space-y-3">
-            <Input
-              autoFocus
-              value={renameDraft}
-              onChange={(e) => setRenameDraft(e.target.value)}
-              placeholder="输入新的剧集名称"
-            />
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setRenamingEp(null)}
-                disabled={renaming}
-              >
-                取消
-              </Button>
-              <Button type="submit" disabled={renaming || !renameDraft.trim()}>
-                {renaming ? "保存中..." : "保存"}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
     </aside>
   );
 }

@@ -76,6 +76,44 @@ export function useShortcutHelpOpen(): [boolean, (open: boolean) => void] {
   return [open, setOpen];
 }
 
+// Command palette open state (keeps WorkspaceLayout from re-rendering).
+let commandPaletteOpen = false;
+const commandPaletteListeners = new Set<() => void>();
+
+export function getCommandPaletteOpen(): boolean {
+  return commandPaletteOpen;
+}
+
+export function setCommandPaletteOpen(open: boolean): void {
+  if (commandPaletteOpen === open) return;
+  commandPaletteOpen = open;
+  for (const listener of commandPaletteListeners) listener();
+}
+
+export function openCommandPalette(): void {
+  setCommandPaletteOpen(true);
+}
+
+export function toggleCommandPaletteOpen(): void {
+  setCommandPaletteOpen(!commandPaletteOpen);
+}
+
+export function useCommandPaletteOpen(): [boolean, (open: boolean) => void] {
+  const open = useSyncExternalStore(
+    (cb) => {
+      commandPaletteListeners.add(cb);
+      return () => {
+        commandPaletteListeners.delete(cb);
+      };
+    },
+    () => commandPaletteOpen,
+  );
+  const setOpen = useCallback((next: boolean) => {
+    setCommandPaletteOpen(next);
+  }, []);
+  return [open, setOpen];
+}
+
 // Pending G-chord state for the bottom-right mini navigation HUD.
 let pendingChord: "g" | null = null;
 let chordTimer: ReturnType<typeof setTimeout> | null = null;
@@ -118,7 +156,7 @@ export function usePendingChord(): "g" | null {
   );
 }
 
-// Imperative action triggers for decoupled components (ProjectSwitcher).
+// Imperative action triggers for decoupled components (ProjectSwitcher, EpisodeWorkspacePage).
 const projectSwitcherOpenListeners = new Set<() => void>();
 export function subscribeProjectSwitcherOpen(cb: () => void): () => void {
   projectSwitcherOpenListeners.add(cb);
@@ -130,9 +168,23 @@ export function requestOpenProjectSwitcher(): void {
   for (const cb of projectSwitcherOpenListeners) cb();
 }
 
+const toggleJsonPaneListeners = new Set<() => void>();
+export function subscribeToggleJsonPane(cb: () => void): () => void {
+  toggleJsonPaneListeners.add(cb);
+  return () => {
+    toggleJsonPaneListeners.delete(cb);
+  };
+}
+export function requestToggleJsonPane(): boolean {
+  if (toggleJsonPaneListeners.size === 0) return false;
+  for (const cb of toggleJsonPaneListeners) cb();
+  return true;
+}
+
 /** Test-only reset for isolated unit tests. */
 export function resetShortcutStore(): void {
   clearPendingChord();
   shortcutHelpOpen = false;
+  commandPaletteOpen = false;
   showKbdHints = true;
 }

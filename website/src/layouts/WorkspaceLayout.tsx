@@ -18,12 +18,22 @@ import {
   useOutletContext,
   useParams,
 } from "react-router";
+import { CommandPalette } from "@/components/CommandPalette";
 import { CreateEpisodeDialog } from "@/components/CreateEpisodeDialog";
 import { CreateProjectDialog } from "@/components/CreateProjectDialog";
 import { ShortcutHelpController } from "@/components/ShortcutHelpDialog";
 import { Sidebar } from "@/components/Sidebar";
 import { StudioNotificationOverlay } from "@/components/StudioNotificationOverlay";
+import { Button } from "@/components/ui/button";
 import { useConfirm, type ConfirmOptions } from "@/components/ui/confirm-dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { useGlobalShortcuts } from "@/hooks/useGlobalShortcuts";
 import { useCompactLayout } from "@/hooks/useMediaQuery";
 import {
@@ -36,6 +46,7 @@ import { api } from "@/lib/api";
 import { focusFlowMusicTabViaExtension } from "@/lib/extensionBridge";
 import type { EpisodeTabId } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
+import { WorkspaceActionsProvider } from "@/lib/workspaceActions";
 
 export const LAST_PROJECT_KEY = "chatbeat:lastProjectSlug";
 export const LAST_EPISODE_KEY = "chatbeat:lastEpisodeSlug";
@@ -91,6 +102,7 @@ export interface WorkspaceContextValue {
     project: ProjectWithEpisodes,
     cloneFrom?: { projectSlug: string; episodeSlug: string },
   ) => void;
+  openRenameEpisode: (projectSlug: string, episode: EpisodeSummary) => void;
   deleteProject: (project: ProjectWithEpisodes) => Promise<void>;
   deleteEpisode: (projectSlug: string, episode: EpisodeSummary) => Promise<void>;
   renameEpisode: (
@@ -167,6 +179,13 @@ export function WorkspaceLayout() {
     projectSlug: string;
     episodeSlug: string;
   } | null>(null);
+
+  const [renamingTarget, setRenamingTarget] = useState<{
+    projectSlug: string;
+    episode: EpisodeSummary;
+  } | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [renaming, setRenaming] = useState(false);
 
   const startSidebarCollapseAnimation = useCallback(() => {
     setSidebarCollapseAnimating(true);
@@ -364,6 +383,13 @@ export function WorkspaceLayout() {
     [navigate],
   );
 
+  const openEpisodeJson = useCallback(
+    (projectSlug: string, episodeSlug: string) => {
+      navigate(`/projects/${projectSlug}/episodes/${episodeSlug}?tab=json`);
+    },
+    [navigate],
+  );
+
   const openLobby = useCallback(() => {
     navigate("/projects");
   }, [navigate]);
@@ -445,6 +471,33 @@ export function WorkspaceLayout() {
       await refreshProjects();
     },
     [refreshProjects],
+  );
+
+  const openRenameEpisode = useCallback(
+    (projectSlug: string, episode: EpisodeSummary) => {
+      setRenamingTarget({ projectSlug, episode });
+      setRenameDraft(episode.title);
+    },
+    [],
+  );
+
+  const handleRenameDialogSubmit = useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!renamingTarget || !renameDraft.trim()) return;
+      setRenaming(true);
+      try {
+        await handleRenameEpisode(
+          renamingTarget.projectSlug,
+          renamingTarget.episode.slug,
+          renameDraft.trim(),
+        );
+        setRenamingTarget(null);
+      } finally {
+        setRenaming(false);
+      }
+    },
+    [handleRenameEpisode, renameDraft, renamingTarget],
   );
 
   const handleDeleteProject = useCallback(
@@ -572,6 +625,7 @@ export function WorkspaceLayout() {
     onSelectProject: selectProject,
     onSelectEpisode: selectEpisode,
     onSwitchEpisodeTab: switchEpisodeTab,
+    onOpenEpisodeJson: openEpisodeJson,
     onOpenLobby: openLobby,
     onOpenGlobalCharacters: openGlobalCharacters,
     onOpenGlobalMemes: openGlobalMemes,
@@ -595,6 +649,7 @@ export function WorkspaceLayout() {
       openCreateProject,
       openEditProject,
       openCreateEpisode,
+      openRenameEpisode,
       deleteProject: handleDeleteProject,
       deleteEpisode: handleDeleteEpisode,
       renameEpisode: handleRenameEpisode,
@@ -618,6 +673,7 @@ export function WorkspaceLayout() {
       openCreateProject,
       openEditProject,
       openCreateEpisode,
+      openRenameEpisode,
       handleDeleteProject,
       handleDeleteEpisode,
       handleRenameEpisode,
@@ -626,7 +682,8 @@ export function WorkspaceLayout() {
   );
 
   return (
-    <div className="flex h-dvh w-screen overflow-hidden bg-background text-foreground">
+    <WorkspaceActionsProvider>
+      <div className="flex h-dvh w-screen overflow-hidden bg-background text-foreground">
       {compactLayout && mobileNavOpen ? (
         <button
           type="button"
@@ -684,7 +741,7 @@ export function WorkspaceLayout() {
             onSelectEpisode={selectEpisode}
             onOpenCreateProject={openCreateProject}
             onOpenCreateEpisode={openCreateEpisode}
-            onRenameEpisode={handleRenameEpisode}
+            onOpenRenameEpisode={openRenameEpisode}
             onDeleteEpisode={handleDeleteEpisode}
             notificationItems={notifications.items}
             notificationUnreadCount={notifications.unreadCount}
@@ -737,13 +794,67 @@ export function WorkspaceLayout() {
         onSubmit={handleEpisodeDialogSubmit}
       />
 
+      <Dialog
+        open={Boolean(renamingTarget)}
+        onOpenChange={(open) => {
+          if (!open) setRenamingTarget(null);
+        }}
+      >
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>重命名剧集</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleRenameDialogSubmit} className="mt-3 space-y-3">
+            <Input
+              autoFocus
+              value={renameDraft}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              placeholder="输入新的剧集名称"
+            />
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setRenamingTarget(null)}
+                disabled={renaming}
+              >
+                取消
+              </Button>
+              <Button type="submit" disabled={renaming || !renameDraft.trim()}>
+                {renaming ? "保存中..." : "保存"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
       {confirmDialog}
+      <CommandPalette
+        projects={projects}
+        activeProject={activeProject}
+        activeEpisodeSlug={activeEpisodeSlug}
+        studioTheme={studioTheme}
+        sidebarCollapsed={compactLayout ? !mobileNavOpen : sidebarCollapsed}
+        onToggleStudioTheme={toggleStudioTheme}
+        onToggleSidebar={toggleSidebar}
+        onSelectProject={selectProject}
+        onSelectEpisode={selectEpisode}
+        onOpenLobby={openLobby}
+        onOpenGlobalCharacters={openGlobalCharacters}
+        onOpenGlobalMemes={openGlobalMemes}
+        onOpenProjectCharacters={openCharacters}
+        onOpenCreateProject={openCreateProject}
+        onOpenEditProject={openEditProject}
+        onOpenCreateEpisode={openCreateEpisode}
+        onOpenRenameEpisode={openRenameEpisode}
+      />
       <ShortcutHelpController hasActiveProject={Boolean(activeProject)} />
       <StudioNotificationOverlay
         toasts={notifications.toasts}
         onDismiss={notifications.dismissToast}
         onAction={handleToastAction}
       />
-    </div>
+      </div>
+    </WorkspaceActionsProvider>
   );
 }

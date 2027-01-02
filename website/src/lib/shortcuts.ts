@@ -5,7 +5,7 @@ export type ShortcutGroupId =
   | "episode-tabs"
   | "pages";
 
-export type EpisodeTabId = "timeline" | "music-prompt" | "characters" | "json";
+export type EpisodeTabId = "timeline" | "music-prompt" | "characters";
 
 export interface ShortcutEntry {
   id: string;
@@ -262,6 +262,7 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
     id: "global",
     title: "全局与面板",
     items: [
+      { id: "command-palette", keys: ["mod+K"], desc: "打开 / 关闭快速操作面板" },
       { id: "help", keys: ["?"], desc: "打开 / 关闭快捷键指南" },
       { id: "esc", keys: ["Esc"], desc: "关闭浮层、弹窗或输入框失焦" },
       { id: "sidebar", keys: ["mod+B"], desc: "折叠 / 展开左侧边栏" },
@@ -295,9 +296,14 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       },
       {
         id: "episode-tabs",
-        keys: ["alt+1", "alt+2", "alt+3", "alt+4"],
+        keys: ["alt+1", "alt+2", "alt+3"],
         separator: "or",
-        desc: "切换时间轴 / 音乐 / 本集角色 / JSON",
+        desc: "切换剧本与时间轴 / 音乐 / 本集角色",
+      },
+      {
+        id: "episode-json-toggle",
+        keys: ["alt+4"],
+        desc: "展开 / 折叠剧本 JSON 面板",
       },
       {
         id: "go-switcher",
@@ -427,7 +433,7 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       },
       {
         id: "tab-json-apply",
-        keys: ["mod+enter", "mod+S"],
+        keys: ["mod+S", "mod+enter"],
         separator: "or",
         desc: "剧本 JSON：应用修改到预览（编辑中可用）",
       },

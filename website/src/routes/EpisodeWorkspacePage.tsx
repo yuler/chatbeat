@@ -46,7 +46,15 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
 import { EpisodeCharactersPanel } from "@/components/EpisodeCharactersPanel";
 import { ExportVideoDialog } from "@/components/ExportVideoDialog";
@@ -54,12 +62,17 @@ import { FitPhonePreview } from "@/components/FitPhonePreview";
 import {
   GoogleFlowMusicLogo,
   MusicPromptPanel,
+  type MusicPromptPanelActions,
 } from "@/components/MusicPromptPanel";
 import {
   IPHONE_FRAME_OPTIONS,
   IPhoneProFrame,
   type IPhoneFrameVariant,
 } from "@/components/IPhoneProFrame";
+import {
+  ScriptJsonEditor,
+  type ScriptJsonLocateRequest,
+} from "@/components/ScriptJsonEditor";
 import { SidebarToggleButton } from "@/components/SidebarToggleButton";
 import { StudioThemeToggle } from "@/components/StudioThemeToggle";
 import { TimelineCueList } from "@/components/TimelineCueList";
@@ -82,8 +95,13 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useHotkeys } from "@/hooks/useHotkeys";
 import { useCompactLayout, usePhoneLayout } from "@/hooks/useMediaQuery";
+import { subscribeToggleJsonPane } from "@/hooks/useShortcutStore";
 import { useWorkspaceContext } from "@/layouts/WorkspaceLayout";
 import { api } from "@/lib/api";
+import {
+  parseJsonSyntaxError,
+  type JsonLocateTarget,
+} from "@/lib/scriptJsonLocator";
 import { type EpisodeTabId, withShortcutTitle } from "@/lib/shortcuts";
 import {
   buildTimelineGroups,
@@ -92,30 +110,74 @@ import {
   LYRIC_STYLE_LABELS,
   TRANSITION_LABELS,
   type CueFilter,
+  type CueItem,
+  type TimelineGroup,
 } from "@/lib/timelineCues";
 import { cn } from "@/lib/utils";
+import {
+  PLAYBACK_RATE_OPTIONS,
+  STRIP_WALLPAPER_OPTIONS,
+  useRegisterEpisodeActions,
+} from "@/lib/workspaceActions";
 import { ChatBeatComposition } from "@/remotion/ChatBeatComposition";
 
-const STRIP_WALLPAPER_OPTIONS: ReadonlyArray<{
-  value: StripWallpaperPreset;
-  label: string;
-}> = [
-  { value: "default", label: "默认微信" },
-  { value: "midnight-wave", label: "深海波纹" },
-  { value: "obsidian", label: "暗黑曜石" },
-  { value: "warm-paper", label: "暖白纸感" },
-];
-
-const PLAYBACK_RATE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
-  { value: "0.5", label: "0.5x" },
-  { value: "0.75", label: "0.75x" },
-  { value: "1", label: "1x" },
-  { value: "1.25", label: "1.25x" },
-  { value: "1.5", label: "1.5x" },
-  { value: "2", label: "2x" },
-];
-
 const PHONE_FRAME_STORAGE_KEY = "chatbeat.phone-frame";
+const TIMELINE_SPLIT_WIDTH_KEY = "chatbeat:timelineSplitWidth";
+const JSON_PANE_OPEN_KEY = "chatbeat:jsonPaneOpen";
+const TIMELINE_SPLIT_MIN = 340;
+const TIMELINE_SPLIT_MAX = 680;
+const TIMELINE_SPLIT_DEFAULT = 440;
+const JSON_PANE_MIN_WIDTH = 320;
+const SPLIT_MIN_CONTAINER_WIDTH = 760;
+
+function clampTimelineSplitWidth(width: number, containerWidth?: number): number {
+  const dynamicMax =
+    containerWidth && containerWidth > 0
+      ? Math.max(
+          TIMELINE_SPLIT_MIN,
+          Math.min(TIMELINE_SPLIT_MAX, containerWidth - JSON_PANE_MIN_WIDTH),
+        )
+      : TIMELINE_SPLIT_MAX;
+  return Math.min(dynamicMax, Math.max(TIMELINE_SPLIT_MIN, Math.round(width)));
+}
+
+function readSavedTimelineSplitWidth(): number {
+  try {
+    const raw = localStorage.getItem(TIMELINE_SPLIT_WIDTH_KEY);
+    if (raw == null) return TIMELINE_SPLIT_DEFAULT;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) return TIMELINE_SPLIT_DEFAULT;
+    return clampTimelineSplitWidth(parsed);
+  } catch {
+    return TIMELINE_SPLIT_DEFAULT;
+  }
+}
+
+function persistTimelineSplitWidth(width: number): void {
+  try {
+    localStorage.setItem(TIMELINE_SPLIT_WIDTH_KEY, String(width));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readSavedJsonPaneOpen(): boolean {
+  try {
+    const raw = localStorage.getItem(JSON_PANE_OPEN_KEY);
+    if (raw == null) return true;
+    return raw !== "false";
+  } catch {
+    return true;
+  }
+}
+
+function persistJsonPaneOpen(open: boolean): void {
+  try {
+    localStorage.setItem(JSON_PANE_OPEN_KEY, String(open));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function readSavedPhoneFrame(): IPhoneFrameVariant | null {
   try {
@@ -144,20 +206,42 @@ export function EpisodeWorkspacePage() {
   const cueItemRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const lastSavedRef = useRef<{ key: string; json: string } | null>(null);
   const auditionSpaceHandlerRef = useRef<(() => boolean) | null>(null);
+  const musicActionsRef = useRef<MusicPromptPanelActions | null>(null);
 
   const [script, setScript] = useState<EpisodeScript | null>(null);
   const [allCharacters, setAllCharacters] = useState<CharacterWithUsage[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [jsonDraft, setJsonDraft] = useState<string>("");
+  const scriptRef = useRef<EpisodeScript | null>(null);
+  const jsonDraftRef = useRef<string>("");
+  scriptRef.current = script;
+  jsonDraftRef.current = jsonDraft;
+
+  const [jsonPaneOpen, setJsonPaneOpen] = useState<boolean>(() =>
+    searchParams.get("tab") === "json" ? true : readSavedJsonPaneOpen(),
+  );
+  const [narrowSubView, setNarrowSubView] = useState<"timeline" | "json">(() =>
+    searchParams.get("tab") === "json" ? "json" : "timeline",
+  );
+  const [editorPaneEl, setEditorPaneEl] = useState<HTMLElement | null>(null);
+  const [editorPaneWidth, setEditorPaneWidth] = useState<number>(0);
+  const [timelineSplitWidth, setTimelineSplitWidth] = useState<number>(
+    readSavedTimelineSplitWidth,
+  );
+  const [splitResizing, setSplitResizing] = useState(false);
+  const timelineSplitWidthRef = useRef(timelineSplitWidth);
+  timelineSplitWidthRef.current = timelineSplitWidth;
+  const splitDragRef = useRef<{ startX: number; startWidth: number } | null>(
+    null,
+  );
+  const [locateRequest, setLocateRequest] =
+    useState<ScriptJsonLocateRequest | null>(null);
+  const locateSeqRef = useRef(0);
+
   const [tab, setTab] = useState<EpisodeTabId>(() => {
     const requested = searchParams.get("tab");
-    if (
-      requested === "timeline" ||
-      requested === "music-prompt" ||
-      requested === "characters" ||
-      requested === "json"
-    ) {
+    if (requested === "music-prompt" || requested === "characters") {
       return requested;
     }
     return "timeline";
@@ -165,15 +249,29 @@ export function EpisodeWorkspacePage() {
 
   useEffect(() => {
     const requested = searchParams.get("tab");
+    if (requested === "json") {
+      setTab("timeline");
+      setJsonPaneOpen(true);
+      persistJsonPaneOpen(true);
+      setNarrowSubView("json");
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.set("tab", "timeline");
+          return next;
+        },
+        { replace: true },
+      );
+      return;
+    }
     if (
       requested === "timeline" ||
       requested === "music-prompt" ||
-      requested === "characters" ||
-      requested === "json"
+      requested === "characters"
     ) {
       setTab(requested);
     }
-  }, [searchParams]);
+  }, [searchParams, setSearchParams]);
 
   const handleSelectTab = useCallback(
     (nextTab: EpisodeTabId) => {
@@ -256,6 +354,225 @@ export function EpisodeWorkspacePage() {
     "docked" | "collapsed" | "full"
   >("docked");
 
+  useLayoutEffect(() => {
+    if (!editorPaneEl) return;
+    const syncWidth = () => {
+      setEditorPaneWidth(editorPaneEl.getBoundingClientRect().width);
+    };
+    syncWidth();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry) {
+        setEditorPaneWidth(entry.contentRect.width);
+      }
+    });
+    observer.observe(editorPaneEl);
+    return () => observer.disconnect();
+  }, [editorPaneEl]);
+
+  const canSplitTimeline =
+    !phoneLayout && editorPaneWidth >= SPLIT_MIN_CONTAINER_WIDTH;
+  const isTimelinePaneVisible =
+    tab === "timeline" && (canSplitTimeline || narrowSubView === "timeline");
+  const isJsonPaneVisible =
+    tab === "timeline" &&
+    (canSplitTimeline ? jsonPaneOpen : narrowSubView === "json");
+  const effectiveTimelineSplitWidth = clampTimelineSplitWidth(
+    timelineSplitWidth,
+    editorPaneWidth,
+  );
+
+  const toggleJsonPane = useCallback(() => {
+    if (tab !== "timeline") {
+      handleSelectTab("timeline");
+      setJsonPaneOpen(true);
+      persistJsonPaneOpen(true);
+      setNarrowSubView("json");
+      return;
+    }
+    if (canSplitTimeline) {
+      setJsonPaneOpen((prev) => {
+        const next = !prev;
+        persistJsonPaneOpen(next);
+        return next;
+      });
+    } else {
+      setNarrowSubView((prev) => (prev === "json" ? "timeline" : "json"));
+    }
+  }, [canSplitTimeline, handleSelectTab, tab]);
+
+  useEffect(() => {
+    return subscribeToggleJsonPane(toggleJsonPane);
+  }, [toggleJsonPane]);
+
+  useEffect(() => {
+    if (!splitResizing) return;
+    const previousCursor = document.body.style.cursor;
+    const previousUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    return () => {
+      document.body.style.cursor = previousCursor;
+      document.body.style.userSelect = previousUserSelect;
+    };
+  }, [splitResizing]);
+
+  const handleSplitResizePointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      splitDragRef.current = {
+        startX: event.clientX,
+        startWidth: effectiveTimelineSplitWidth,
+      };
+      setSplitResizing(true);
+    },
+    [effectiveTimelineSplitWidth],
+  );
+
+  const handleSplitResizePointerMove = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      const drag = splitDragRef.current;
+      if (!drag) return;
+      const next = clampTimelineSplitWidth(
+        drag.startWidth + (event.clientX - drag.startX),
+        editorPaneWidth,
+      );
+      timelineSplitWidthRef.current = next;
+      setTimelineSplitWidth(next);
+    },
+    [editorPaneWidth],
+  );
+
+  const endSplitResize = useCallback(() => {
+    if (!splitDragRef.current) return;
+    splitDragRef.current = null;
+    setSplitResizing(false);
+    persistTimelineSplitWidth(timelineSplitWidthRef.current);
+  }, []);
+
+  const handleSplitResizePointerUp = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+      endSplitResize();
+    },
+    [endSplitResize],
+  );
+
+  const resetTimelineSplitWidth = useCallback(() => {
+    const next = clampTimelineSplitWidth(
+      TIMELINE_SPLIT_DEFAULT,
+      editorPaneWidth,
+    );
+    timelineSplitWidthRef.current = next;
+    setTimelineSplitWidth(next);
+    persistTimelineSplitWidth(next);
+  }, [editorPaneWidth]);
+
+  const canonicalScriptJson = useMemo(
+    () => (script ? JSON.stringify(script, null, 2) : ""),
+    [script],
+  );
+  const isJsonDirty = Boolean(script && jsonDraft !== canonicalScriptJson);
+  const jsonSyntaxError = useMemo(
+    () => (isJsonDirty ? parseJsonSyntaxError(jsonDraft) : null),
+    [isJsonDirty, jsonDraft],
+  );
+
+  const requestLocateInJson = useCallback((target: JsonLocateTarget) => {
+    locateSeqRef.current += 1;
+    setLocateRequest({ target, seq: locateSeqRef.current });
+  }, []);
+
+  const locateCueInJson = useCallback(
+    (cue: CueItem) => {
+      if (cue.kind === "message") {
+        requestLocateInJson({
+          kind: "message",
+          sceneId: cue.sceneId,
+          messageId: cue.targetId,
+          pairedLyricId: cue.pairedLyricId,
+        });
+      } else if (cue.kind === "lyric") {
+        requestLocateInJson({ kind: "lyric", lyricId: cue.targetId });
+      } else if (cue.kind === "effect") {
+        requestLocateInJson({ kind: "effect", effectId: cue.targetId });
+      }
+    },
+    [requestLocateInJson],
+  );
+
+  const locateSceneInJson = useCallback(
+    (group: TimelineGroup) => {
+      requestLocateInJson({
+        kind: "scene",
+        sceneId: group.sceneId,
+        title: group.title,
+      });
+    },
+    [requestLocateInJson],
+  );
+
+  /**
+   * Conflict-safe script mutation: if the JSON editor has unapplied changes,
+   * silently parses and merges valid JSON before applying the UI edit; blocks
+   * and alerts if the JSON draft currently has syntax errors.
+   */
+  const applyScriptMutation = useCallback(
+    (
+      updater: (base: EpisodeScript) => EpisodeScript,
+      notice?: string | ((next: EpisodeScript) => string),
+    ): boolean => {
+      const current = scriptRef.current;
+      if (!current) return false;
+      const draft = jsonDraftRef.current;
+      const currentFormatted = JSON.stringify(current, null, 2);
+      const dirty = draft !== currentFormatted;
+
+      let base: EpisodeScript = current;
+      if (dirty) {
+        try {
+          const parsed = JSON.parse(draft) as EpisodeScript;
+          if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.scenes)) {
+            throw new Error("根对象必须包含 scenes 数组");
+          }
+          base = parsed;
+        } catch {
+          setStatusText("JSON 存在语法错误，请先修复或放弃 JSON 修改");
+          setJsonPaneOpen(true);
+          persistJsonPaneOpen(true);
+          if (!canSplitTimeline) {
+            setNarrowSubView("json");
+          }
+          return false;
+        }
+      }
+
+      const next = updater(base);
+      const nextFormatted = JSON.stringify(next, null, 2);
+      scriptRef.current = next;
+      jsonDraftRef.current = nextFormatted;
+      setScript(next);
+      setJsonDraft(nextFormatted);
+
+      const resolvedNotice =
+        typeof notice === "function" ? notice(next) : notice;
+      if (resolvedNotice) {
+        setStatusText(
+          dirty ? `${resolvedNotice}（已合并 JSON 修改）` : resolvedNotice,
+        );
+      } else if (dirty) {
+        setStatusText("已合并 JSON 修改");
+      }
+      return true;
+    },
+    [canSplitTimeline],
+  );
+
   const activeProject = useMemo(
     () => projects.find((p) => p.slug === projectSlug) ?? null,
     [projects, projectSlug],
@@ -299,6 +616,7 @@ export function EpisodeWorkspacePage() {
     setCurrentFrame(0);
     setIsPlaying(false);
     setAutoFollow(true);
+    setLocateRequest(null);
 
     api.episodes
       .getScript(projectSlug, episodeSlug)
@@ -428,9 +746,9 @@ export function EpisodeWorkspacePage() {
     activePlaybackCueIdx >= 0 ? cues[activePlaybackCueIdx]?.key ?? null : null;
 
   useEffect(() => {
-    if (tab !== "timeline" || !highlightedCueKey || !autoFollow) return;
+    if (!isTimelinePaneVisible || !highlightedCueKey || !autoFollow) return;
     scrollCueToCenter(highlightedCueKey);
-  }, [tab, highlightedCueKey, autoFollow, scrollCueToCenter]);
+  }, [isTimelinePaneVisible, highlightedCueKey, autoFollow, scrollCueToCenter]);
 
   const resolvedTransitions = useMemo(() => {
     if (!script) return {} as Record<string, ResolvedSceneTransition>;
@@ -466,40 +784,29 @@ export function EpisodeWorkspacePage() {
 
   const activeStageMode: StageMode = script?.stageMode ?? "phone";
 
-  const handleChangeStageMode = useCallback((nextMode: StageMode) => {
-    setScript((prev) => {
-      if (!prev) return prev;
-      const next: EpisodeScript = {
-        ...prev,
-        stageMode: nextMode,
-      };
-      setJsonDraft(JSON.stringify(next, null, 2));
-      return next;
-    });
-    setStatusText(
-      nextMode === "strip"
-        ? "已切换：爆款切片舞台（气泡即歌词）"
-        : "已切换：全屏原生微信舞台",
-    );
-  }, []);
+  const handleChangeStageMode = useCallback(
+    (nextMode: StageMode) => {
+      applyScriptMutation(
+        (prev) => ({ ...prev, stageMode: nextMode }),
+        nextMode === "strip"
+          ? "已切换：爆款切片舞台（气泡即歌词）"
+          : "已切换：全屏原生微信舞台",
+      );
+    },
+    [applyScriptMutation],
+  );
 
   const handleChangeStripWallpaper = useCallback(
     (nextWallpaper: StripWallpaperPreset) => {
-      setScript((prev) => {
-        if (!prev) return prev;
-        const next: EpisodeScript = {
-          ...prev,
-          stripWallpaper: nextWallpaper,
-        };
-        setJsonDraft(JSON.stringify(next, null, 2));
-        return next;
-      });
       const label =
         STRIP_WALLPAPER_OPTIONS.find((o) => o.value === nextWallpaper)?.label ??
         nextWallpaper;
-      setStatusText(`切片壁纸已改为：${label}`);
+      applyScriptMutation(
+        (prev) => ({ ...prev, stripWallpaper: nextWallpaper }),
+        `切片壁纸已改为：${label}`,
+      );
     },
-    [],
+    [applyScriptMutation],
   );
 
   const handleUpdateMessageStripConfig = useCallback(
@@ -509,9 +816,8 @@ export function EpisodeWorkspacePage() {
       patch: Partial<Pick<ChatMessage, "motion" | "vfx" | "meme">>,
       notice: string,
     ) => {
-      setScript((prev) => {
-        if (!prev) return prev;
-        const next: EpisodeScript = {
+      applyScriptMutation(
+        (prev) => ({
           ...prev,
           scenes: prev.scenes.map((sc) =>
             sc.id === sceneId
@@ -523,13 +829,11 @@ export function EpisodeWorkspacePage() {
                 }
               : sc,
           ),
-        };
-        setJsonDraft(JSON.stringify(next, null, 2));
-        return next;
-      });
-      setStatusText(notice);
+        }),
+        notice,
+      );
     },
-    [],
+    [applyScriptMutation],
   );
 
   const firstSceneId = useMemo(() => {
@@ -539,9 +843,8 @@ export function EpisodeWorkspacePage() {
 
   const handleChangeSceneTransition = useCallback(
     (sceneId: string, nextTransition: SceneTransition) => {
-      setScript((prev) => {
-        if (!prev) return prev;
-        const next: EpisodeScript = {
+      applyScriptMutation(
+        (prev) => ({
           ...prev,
           scenes: prev.scenes.map((s) =>
             s.id === sceneId
@@ -554,56 +857,58 @@ export function EpisodeWorkspacePage() {
                 }
               : s,
           ),
-        };
-        setJsonDraft(JSON.stringify(next, null, 2));
-        return next;
-      });
-      setStatusText(`切换风格已改为：${TRANSITION_LABELS[nextTransition]}`);
+        }),
+        `切换风格已改为：${TRANSITION_LABELS[nextTransition]}`,
+      );
     },
-    [],
+    [applyScriptMutation],
   );
 
-  const handleRerollSceneTransition = useCallback((sceneId: string) => {
-    setScript((prev) => {
-      if (!prev) return prev;
-      const nextSeed = getNextTransitionSeed(prev.scenes, sceneId, prev.slug);
-      const next: EpisodeScript = {
-        ...prev,
-        scenes: prev.scenes.map((s) =>
-          s.id === sceneId
-            ? { ...s, transition: "random" as const, transitionSeed: nextSeed }
-            : s,
-        ),
-      };
-      const resolved = resolveSceneTransitions(next.scenes, next.slug)[sceneId];
-      setStatusText(`已重新随机：${TRANSITION_LABELS[resolved]}`);
-      setJsonDraft(JSON.stringify(next, null, 2));
-      return next;
-    });
-  }, []);
+  const handleRerollSceneTransition = useCallback(
+    (sceneId: string) => {
+      applyScriptMutation(
+        (prev) => {
+          const nextSeed = getNextTransitionSeed(prev.scenes, sceneId, prev.slug);
+          return {
+            ...prev,
+            scenes: prev.scenes.map((s) =>
+              s.id === sceneId
+                ? { ...s, transition: "random" as const, transitionSeed: nextSeed }
+                : s,
+            ),
+          };
+        },
+        (next) => {
+          const resolved = resolveSceneTransitions(next.scenes, next.slug)[sceneId];
+          return `已重新随机：${TRANSITION_LABELS[resolved]}`;
+        },
+      );
+    },
+    [applyScriptMutation],
+  );
 
   const handleChangeEffectType = useCallback(
     (effectId: string, nextType: FeaturedCameraEffectType) => {
-      setScript((prev) => {
-        if (!prev || !prev.effects) return prev;
-        const next: EpisodeScript = {
-          ...prev,
-          effects: prev.effects.map((ef) =>
-            ef.id === effectId
-              ? {
-                  ...ef,
-                  type: nextType,
-                  durationSec: DEFAULT_EFFECT_DURATIONS[nextType],
-                }
-              : ef,
-          ),
-        };
-        setJsonDraft(JSON.stringify(next, null, 2));
-        return next;
-      });
-      setStatusText(`特效已改为：${EFFECT_LABELS[nextType]}`);
+      applyScriptMutation(
+        (prev) => {
+          if (!prev.effects) return prev;
+          return {
+            ...prev,
+            effects: prev.effects.map((ef) =>
+              ef.id === effectId
+                ? {
+                    ...ef,
+                    type: nextType,
+                    durationSec: DEFAULT_EFFECT_DURATIONS[nextType],
+                  }
+                : ef,
+            ),
+          };
+        },
+        `特效已改为：${EFFECT_LABELS[nextType]}`,
+      );
     },
-    [],
+    [applyScriptMutation],
   );
 
   const lyricPosition: LyricPosition = script?.lyricPosition ?? DEFAULT_LYRIC_POSITION;
@@ -618,7 +923,10 @@ export function EpisodeWorkspacePage() {
         ...prev,
         lyricPosition: nextPos,
       };
-      setJsonDraft(JSON.stringify(next, null, 2));
+      const formatted = JSON.stringify(next, null, 2);
+      scriptRef.current = next;
+      jsonDraftRef.current = formatted;
+      setJsonDraft(formatted);
       return next;
     });
   }, []);
@@ -627,17 +935,23 @@ export function EpisodeWorkspacePage() {
     (e: React.PointerEvent<HTMLDivElement>) => {
       e.preventDefault();
       e.stopPropagation();
+      // Merge valid dirty JSON once before drag starts; block drag if JSON has syntax errors
+      if (!applyScriptMutation((prev) => prev)) {
+        return;
+      }
       e.currentTarget.setPointerCapture(e.pointerId);
+      const latestPos =
+        scriptRef.current?.lyricPosition ?? DEFAULT_LYRIC_POSITION;
       lyricDragRef.current = {
         pointerId: e.pointerId,
         startClientX: e.clientX,
         startClientY: e.clientY,
-        originX: lyricPosition.x,
-        originY: lyricPosition.y,
+        originX: latestPos.x,
+        originY: latestPos.y,
       };
       setIsDraggingLyric(true);
     },
-    [lyricPosition.x, lyricPosition.y],
+    [applyScriptMutation],
   );
 
   const handleLyricPointerMove = useCallback(
@@ -691,17 +1005,18 @@ export function EpisodeWorkspacePage() {
   const handleResetLyricPosition = useCallback(
     (e?: React.MouseEvent) => {
       e?.stopPropagation();
-      updateLyricPosition(undefined);
-      setStatusText("字幕位置已复位到默认位置");
+      applyScriptMutation(
+        (prev) => ({ ...prev, lyricPosition: undefined }),
+        "字幕位置已复位到默认位置",
+      );
     },
-    [updateLyricPosition],
+    [applyScriptMutation],
   );
 
   const handleChangeLyricStyle = useCallback(
     (lyricId: string, nextStyle: LyricStyle) => {
-      setScript((prev) => {
-        if (!prev) return prev;
-        const next: EpisodeScript = {
+      applyScriptMutation(
+        (prev) => ({
           ...prev,
           lyrics: prev.lyrics.map((l) =>
             l.id === lyricId
@@ -711,13 +1026,11 @@ export function EpisodeWorkspacePage() {
                 }
               : l,
           ),
-        };
-        setJsonDraft(JSON.stringify(next, null, 2));
-        return next;
-      });
-      setStatusText(`歌词动效已改为：${LYRIC_STYLE_LABELS[nextStyle]}`);
+        }),
+        `歌词动效已改为：${LYRIC_STYLE_LABELS[nextStyle]}`,
+      );
     },
-    [],
+    [applyScriptMutation],
   );
 
   const handleSaveToDisk = useCallback(async () => {
@@ -803,28 +1116,41 @@ export function EpisodeWorkspacePage() {
     };
   }, [script, projectSlug, episodeSlug, refreshProjects]);
 
-  const handleApplyJsonDraft = () => {
+  const handleApplyJsonDraft = useCallback(() => {
     try {
-      const parsed = JSON.parse(jsonDraft) as EpisodeScript;
+      const parsed = JSON.parse(jsonDraftRef.current) as EpisodeScript;
+      if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.scenes)) {
+        setStatusText("JSON 结构错误：根对象必须包含 scenes 数组");
+        return;
+      }
+      const formatted = JSON.stringify(parsed, null, 2);
+      scriptRef.current = parsed;
+      jsonDraftRef.current = formatted;
       setScript(parsed);
+      setJsonDraft(formatted);
       setStatusText("已应用 JSON 修改到预览");
     } catch (err) {
-      setStatusText(`JSON 语法错误: ${String(err)}`);
+      const message = err instanceof Error ? err.message : String(err);
+      setStatusText(`JSON 语法错误: ${message}`);
     }
-  };
+  }, []);
+
+  const handleDiscardJsonDraft = useCallback(() => {
+    const current = scriptRef.current;
+    if (!current) return;
+    const formatted = JSON.stringify(current, null, 2);
+    jsonDraftRef.current = formatted;
+    setJsonDraft(formatted);
+    setStatusText("已放弃未应用的 JSON 修改");
+  }, []);
 
   const toggleWechatTheme = () => {
     if (!projectSlug) return;
     const nextTheme: ThemeMode = wechatTheme === "light" ? "dark" : "light";
-    setWechatTheme(nextTheme);
-    if (script) {
-      const nextScript: EpisodeScript = {
-        ...script,
-        theme: nextTheme,
-      };
-      setScript(nextScript);
-      setJsonDraft(JSON.stringify(nextScript, null, 2));
+    if (script && !applyScriptMutation((prev) => ({ ...prev, theme: nextTheme }))) {
+      return;
     }
+    setWechatTheme(nextTheme);
     void api.projects
       .update(projectSlug, { wechatTheme: nextTheme })
       .then(() => refreshProjects())
@@ -835,13 +1161,10 @@ export function EpisodeWorkspacePage() {
   };
 
   const toggleSfx = () => {
-    if (!script) return;
-    const next: EpisodeScript = {
-      ...script,
-      soundEffects: !script.soundEffects,
-    };
-    setScript(next);
-    setJsonDraft(JSON.stringify(next, null, 2));
+    applyScriptMutation(
+      (prev) => ({ ...prev, soundEffects: !prev.soundEffects }),
+      (next) => `微信提示音：${next.soundEffects ? "开" : "关"}`,
+    );
   };
 
   const seekToSec = (sec: number) => {
@@ -914,7 +1237,8 @@ export function EpisodeWorkspacePage() {
     if (!targetCue) return;
     setAutoFollow(true);
     seekToSec(targetCue.time);
-    if (tab === "timeline") {
+    locateCueInJson(targetCue);
+    if (isTimelinePaneVisible) {
       scrollCueToCenter(targetCue.key);
     }
   };
@@ -1094,7 +1418,7 @@ export function EpisodeWorkspacePage() {
           noModifiers: true,
           shift: false,
           preventDefault: true,
-          enabled: tab === "timeline",
+          enabled: isTimelinePaneVisible,
           handler: () => setCueFilter(filterVal),
         }),
       ),
@@ -1103,7 +1427,7 @@ export function EpisodeWorkspacePage() {
         noModifiers: true,
         shift: false,
         preventDefault: true,
-        enabled: tab === "timeline",
+        enabled: isTimelinePaneVisible,
         handler: () => {
           setAutoFollow(true);
           if (activePlaybackCueIdx >= 0 && cues[activePlaybackCueIdx]) {
@@ -1111,13 +1435,13 @@ export function EpisodeWorkspacePage() {
           }
         },
       },
-      // JSON tab shortcuts (allowed inside textarea)
+      // JSON editor shortcuts (also handled inside CodeMirror when focused)
       {
         key: "Enter",
         mod: true,
         allowInInput: true,
         preventDefault: true,
-        enabled: tab === "json",
+        enabled: isJsonPaneVisible && !phoneLayout,
         handler: () => handleApplyJsonDraft(),
       },
       {
@@ -1127,11 +1451,94 @@ export function EpisodeWorkspacePage() {
         alt: false,
         allowInInput: true,
         preventDefault: true,
-        enabled: tab === "json",
+        enabled: isJsonPaneVisible && !phoneLayout,
         handler: () => handleApplyJsonDraft(),
       },
     ],
     { scope: "page", enabled: workspaceHotkeysEnabled },
+  );
+
+  useRegisterEpisodeActions(
+    script && projectSlug && episodeSlug
+      ? {
+          getContext: () => {
+            const versions = script.audioVersions ?? [];
+            const activeAudioVersionId =
+              script.activeAudioVersionId &&
+              versions.some((v) => v.id === script.activeAudioVersionId)
+                ? script.activeAudioVersionId
+                : (versions.find((v) => v.src === script.audio)?.id ?? null);
+            const activeWallpaper = script.stripWallpaper ?? "default";
+            const wallpaperLabel =
+              STRIP_WALLPAPER_OPTIONS.find((o) => o.value === activeWallpaper)
+                ?.label ?? activeWallpaper;
+
+            return {
+              projectSlug,
+              projectName: activeProject?.name ?? projectSlug,
+              episodeSlug,
+              episodeTitle: script.title || episodeSlug,
+              activeTab: tab,
+              jsonPaneOpen: isJsonPaneVisible,
+              wechatTheme,
+              soundEffects: Boolean(script.soundEffects),
+              activeFrame,
+              activeFrameLabel: activeFrameOption.label,
+              playbackRate,
+              stageMode: activeStageMode,
+              stripWallpaper: activeWallpaper,
+              stripWallpaperLabel: wallpaperLabel,
+              isCustomLyricPosition,
+              audioVersions: versions,
+              activeAudioVersionId,
+              hasExternalAudio: Boolean(script.audio && !activeAudioVersionId),
+              hasLyrics:
+                musicActionsRef.current?.hasLyrics() ??
+                Boolean(
+                  script.musicPrompt?.lyrics?.trim() ||
+                    (script.lyrics?.length ?? 0) > 0,
+                ),
+            };
+          },
+          selectTab: handleSelectTab,
+          toggleJsonPane,
+          openExport: () => setExportDialogOpen(true),
+          toggleWechatTheme,
+          toggleSfx,
+          selectFrame: (variant) => {
+            handleSelectFrame(variant);
+            const opt = IPHONE_FRAME_OPTIONS.find((o) => o.id === variant);
+            if (opt) setStatusText(`手机边框：${opt.label}`);
+          },
+          selectPlaybackRate: (rate) => {
+            setPlaybackRate(rate);
+            setStatusText(`播放倍速：${rate}x`);
+          },
+          selectStageMode: handleChangeStageMode,
+          selectStripWallpaper: handleChangeStripWallpaper,
+          resetLyricPosition: handleResetLyricPosition,
+          selectAudioVersion: (versionId) => {
+            musicActionsRef.current?.selectAudioVersion(versionId);
+          },
+          copyFullMusicPrompt: () => {
+            musicActionsRef.current?.copyFullPrompt();
+            setStatusText("已复制完整音乐提示词");
+          },
+          copyMusicLyrics: () => {
+            musicActionsRef.current?.copyLyrics();
+            setStatusText("已复制歌词");
+          },
+          openFlowMusic: () => {
+            musicActionsRef.current?.openFlowMusic();
+          },
+          uploadAudio: () => {
+            musicActionsRef.current?.uploadAudio();
+          },
+          refreshAudioVersions: () => {
+            musicActionsRef.current?.refreshAudioVersions();
+          },
+        }
+      : null,
   );
 
   if (loading) {
@@ -1679,20 +2086,23 @@ export function EpisodeWorkspacePage() {
         </section>
 
         {/* Right editor pane */}
-        <section className="flex min-h-0 flex-col overflow-hidden bg-background">
+        <section
+          ref={setEditorPaneEl}
+          className="flex min-h-0 min-w-0 flex-col overflow-hidden bg-background"
+        >
           <Tabs
             value={tab}
             onValueChange={(val) => handleSelectTab(val as EpisodeTabId)}
             className="flex min-h-0 flex-1 flex-col"
           >
-            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-3 py-2 md:px-4">
-              <TabsList className="min-w-0 max-w-full flex-1 overflow-x-auto">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2 md:px-4">
+              <TabsList className="min-w-0 max-w-full overflow-x-auto">
                 <TabsTrigger
                   value="timeline"
-                  title={withShortcutTitle("事件时间轴", "alt+1")}
+                  title={withShortcutTitle("剧本与时间轴", "alt+1")}
                 >
                   <ListVideo className="size-3" />
-                  事件时间轴
+                  剧本与时间轴
                   <ShortcutKbd keys="alt+1" className="ml-0.5" />
                 </TabsTrigger>
                 <TabsTrigger
@@ -1716,18 +2126,15 @@ export function EpisodeWorkspacePage() {
                   本集角色 ({Object.keys(script.participants).length})
                   <ShortcutKbd keys="alt+3" className="ml-0.5" />
                 </TabsTrigger>
-                <TabsTrigger
-                  value="json"
-                  title={withShortcutTitle("剧本 JSON", "alt+4")}
-                >
-                  <Code2 className="size-3" />
-                  剧本 JSON
-                  <ShortcutKbd keys="alt+4" className="ml-0.5" />
-                </TabsTrigger>
               </TabsList>
 
               <div className="flex min-w-0 items-center gap-2">
-                {tab === "timeline" && !autoFollow && (
+                {statusText && (
+                  <span className="max-w-56 truncate text-[11px] text-muted-foreground">
+                    {statusText}
+                  </span>
+                )}
+                {isTimelinePaneVisible && !autoFollow && (
                   <Button
                     variant="outline"
                     size="xs"
@@ -1747,55 +2154,231 @@ export function EpisodeWorkspacePage() {
                     <ShortcutKbd keys="F" />
                   </Button>
                 )}
-                {statusText && (
-                  <span className="truncate text-[11px] text-muted-foreground">
-                    {statusText}
-                  </span>
+                {tab === "timeline" && canSplitTimeline && (
+                  <Button
+                    variant={jsonPaneOpen ? "secondary" : "outline"}
+                    size="xs"
+                    onClick={toggleJsonPane}
+                    aria-pressed={jsonPaneOpen}
+                    title={withShortcutTitle(
+                      jsonPaneOpen ? "折叠剧本 JSON 面板" : "展开剧本 JSON 面板",
+                      "alt+4",
+                    )}
+                    className="relative shrink-0"
+                  >
+                    <Code2 className="size-3" />
+                    <span>JSON</span>
+                    {!jsonPaneOpen && (jsonSyntaxError || isJsonDirty) && (
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          "size-1.5 rounded-full",
+                          jsonSyntaxError ? "bg-destructive" : "bg-amber-500",
+                        )}
+                      />
+                    )}
+                    <ShortcutKbd keys="alt+4" />
+                  </Button>
+                )}
+                {tab === "timeline" && !canSplitTimeline && (
+                  <div
+                    role="group"
+                    aria-label="切换时间轴与剧本 JSON"
+                    className="inline-flex h-7 shrink-0 items-center rounded-md border border-border bg-muted/40 p-0.5 text-xs"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setNarrowSubView("timeline")}
+                      className={cn(
+                        "inline-flex h-6 cursor-pointer items-center gap-1 rounded px-2 text-[11px] font-medium transition-colors",
+                        narrowSubView === "timeline"
+                          ? "bg-background text-foreground shadow-xs"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      <ListVideo className="size-3" />
+                      时间轴
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNarrowSubView("json")}
+                      title={withShortcutTitle("切换剧本 JSON", "alt+4")}
+                      className={cn(
+                        "inline-flex h-6 cursor-pointer items-center gap-1 rounded px-2 text-[11px] font-medium transition-colors",
+                        narrowSubView === "json"
+                          ? "bg-background text-foreground shadow-xs"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      <Code2 className="size-3" />
+                      JSON
+                      {(jsonSyntaxError || isJsonDirty) && (
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            "size-1.5 rounded-full",
+                            jsonSyntaxError ? "bg-destructive" : "bg-amber-500",
+                          )}
+                        />
+                      )}
+                    </button>
+                  </div>
                 )}
               </div>
             </div>
 
             <TabsContent
               value="timeline"
-              className="flex min-h-0 flex-1 flex-col overflow-hidden p-4"
+              className="flex min-h-0 flex-1 overflow-hidden p-3 md:p-4"
             >
-              <TimelineCueList
-                script={script}
-                groups={timelineGroups}
-                cues={cues}
-                cueFilter={cueFilter}
-                onCueFilterChange={setCueFilter}
-                autoFollow={autoFollow}
-                activePlaybackCueIdx={activePlaybackCueIdx}
-                cueListRef={cueListRef}
-                cueItemRefs={cueItemRefs}
-                onUserScroll={() => {
-                  if (autoFollow) setAutoFollow(false);
-                }}
-                onSeekCue={(time) => {
-                  setAutoFollow(true);
-                  seekToSec(time);
-                }}
-                resolvedParticipants={resolvedParticipants}
-                episodeBaseUrl={episodeBaseUrl}
-                activeStageMode={activeStageMode}
-                firstSceneId={firstSceneId}
-                resolvedTransitions={resolvedTransitions}
-                resolvedLyricStyles={resolvedLyricStyles}
-                directedMessageMap={directedMessageMap}
-                memes={memes}
-                onChangeSceneTransition={handleChangeSceneTransition}
-                onRerollSceneTransition={handleRerollSceneTransition}
-                onUpdateMessageStripConfig={handleUpdateMessageStripConfig}
-                onChangeEffectType={handleChangeEffectType}
-                onChangeLyricStyle={handleChangeLyricStyle}
-                onOpenMemesLibrary={() => navigate("/memes")}
-              />
+              {canSplitTimeline ? (
+                <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+                  <div
+                    className={cn(
+                      "flex min-h-0 min-w-0 flex-col overflow-hidden",
+                      jsonPaneOpen ? "shrink-0" : "w-full max-w-[700px]",
+                    )}
+                    style={
+                      jsonPaneOpen
+                        ? { width: effectiveTimelineSplitWidth }
+                        : undefined
+                    }
+                  >
+                    <TimelineCueList
+                      script={script}
+                      groups={timelineGroups}
+                      cues={cues}
+                      cueFilter={cueFilter}
+                      onCueFilterChange={setCueFilter}
+                      autoFollow={autoFollow}
+                      activePlaybackCueIdx={activePlaybackCueIdx}
+                      cueListRef={cueListRef}
+                      cueItemRefs={cueItemRefs}
+                      onUserScroll={() => {
+                        if (autoFollow) setAutoFollow(false);
+                      }}
+                      onSeekCue={(time) => {
+                        setAutoFollow(true);
+                        seekToSec(time);
+                      }}
+                      onSelectCue={locateCueInJson}
+                      onSelectScene={locateSceneInJson}
+                      resolvedParticipants={resolvedParticipants}
+                      episodeBaseUrl={episodeBaseUrl}
+                      activeStageMode={activeStageMode}
+                      firstSceneId={firstSceneId}
+                      resolvedTransitions={resolvedTransitions}
+                      resolvedLyricStyles={resolvedLyricStyles}
+                      directedMessageMap={directedMessageMap}
+                      memes={memes}
+                      onChangeSceneTransition={handleChangeSceneTransition}
+                      onRerollSceneTransition={handleRerollSceneTransition}
+                      onUpdateMessageStripConfig={handleUpdateMessageStripConfig}
+                      onChangeEffectType={handleChangeEffectType}
+                      onChangeLyricStyle={handleChangeLyricStyle}
+                      onOpenMemesLibrary={() => navigate("/memes")}
+                    />
+                  </div>
+
+                  {jsonPaneOpen && (
+                    <>
+                      <div
+                        role="separator"
+                        aria-orientation="vertical"
+                        aria-label="调整时间轴与 JSON 宽度"
+                        aria-valuemin={TIMELINE_SPLIT_MIN}
+                        aria-valuemax={TIMELINE_SPLIT_MAX}
+                        aria-valuenow={effectiveTimelineSplitWidth}
+                        title="拖动调整宽度，双击恢复默认"
+                        onPointerDown={handleSplitResizePointerDown}
+                        onPointerMove={handleSplitResizePointerMove}
+                        onPointerUp={handleSplitResizePointerUp}
+                        onPointerCancel={handleSplitResizePointerUp}
+                        onDoubleClick={resetTimelineSplitWidth}
+                        className="group mx-1 flex w-2 shrink-0 cursor-col-resize touch-none items-center justify-center"
+                      >
+                        <div
+                          className={cn(
+                            "h-full w-0.5 rounded-full bg-border/60 transition-colors group-hover:bg-primary/50",
+                            splitResizing && "bg-primary",
+                          )}
+                        />
+                      </div>
+
+                      <ScriptJsonEditor
+                        value={jsonDraft}
+                        onChange={setJsonDraft}
+                        studioTheme={studioTheme}
+                        readOnly={phoneLayout}
+                        dirty={isJsonDirty}
+                        syntaxError={jsonSyntaxError}
+                        locateRequest={locateRequest}
+                        onApply={handleApplyJsonDraft}
+                        onDiscard={handleDiscardJsonDraft}
+                        onCollapse={() => {
+                          setJsonPaneOpen(false);
+                          persistJsonPaneOpen(false);
+                        }}
+                      />
+                    </>
+                  )}
+                </div>
+              ) : narrowSubView === "timeline" ? (
+                <div className="flex min-h-0 w-full flex-1 flex-col overflow-hidden">
+                  <TimelineCueList
+                    script={script}
+                    groups={timelineGroups}
+                    cues={cues}
+                    cueFilter={cueFilter}
+                    onCueFilterChange={setCueFilter}
+                    autoFollow={autoFollow}
+                    activePlaybackCueIdx={activePlaybackCueIdx}
+                    cueListRef={cueListRef}
+                    cueItemRefs={cueItemRefs}
+                    onUserScroll={() => {
+                      if (autoFollow) setAutoFollow(false);
+                    }}
+                    onSeekCue={(time) => {
+                      setAutoFollow(true);
+                      seekToSec(time);
+                    }}
+                    onSelectCue={locateCueInJson}
+                    onSelectScene={locateSceneInJson}
+                    resolvedParticipants={resolvedParticipants}
+                    episodeBaseUrl={episodeBaseUrl}
+                    activeStageMode={activeStageMode}
+                    firstSceneId={firstSceneId}
+                    resolvedTransitions={resolvedTransitions}
+                    resolvedLyricStyles={resolvedLyricStyles}
+                    directedMessageMap={directedMessageMap}
+                    memes={memes}
+                    onChangeSceneTransition={handleChangeSceneTransition}
+                    onRerollSceneTransition={handleRerollSceneTransition}
+                    onUpdateMessageStripConfig={handleUpdateMessageStripConfig}
+                    onChangeEffectType={handleChangeEffectType}
+                    onChangeLyricStyle={handleChangeLyricStyle}
+                    onOpenMemesLibrary={() => navigate("/memes")}
+                  />
+                </div>
+              ) : (
+                <ScriptJsonEditor
+                  value={jsonDraft}
+                  onChange={setJsonDraft}
+                  studioTheme={studioTheme}
+                  readOnly={phoneLayout}
+                  dirty={isJsonDirty}
+                  syntaxError={jsonSyntaxError}
+                  locateRequest={locateRequest}
+                  onApply={handleApplyJsonDraft}
+                  onDiscard={handleDiscardJsonDraft}
+                />
+              )}
             </TabsContent>
 
             <TabsContent
               value="music-prompt"
-              className="flex min-h-0 flex-1 flex-col overflow-hidden p-4"
+              keepMounted
+              className="flex min-h-0 flex-1 flex-col overflow-hidden p-4 [&[hidden]]:hidden"
             >
               <div className="flex min-h-0 w-full flex-1 flex-col overflow-hidden">
                 <MusicPromptPanel
@@ -1812,6 +2395,7 @@ export function EpisodeWorkspacePage() {
                   onPauseVideo={handlePauseVideo}
                   active={tab === "music-prompt"}
                   auditionSpaceHandlerRef={auditionSpaceHandlerRef}
+                  actionsRef={musicActionsRef}
                 />
               </div>
             </TabsContent>
@@ -1835,41 +2419,6 @@ export function EpisodeWorkspacePage() {
                     await refreshProjects();
                   }}
                   active={tab === "characters"}
-                />
-              </div>
-            </TabsContent>
-
-            <TabsContent
-              value="json"
-              className="flex min-h-0 flex-1 flex-col overflow-hidden p-4"
-            >
-              <div className="flex min-h-0 w-full flex-1 flex-col gap-3 overflow-hidden">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs text-muted-foreground">
-                    {phoneLayout
-                      ? "手机上仅可查看剧本 JSON，请在电脑上编辑"
-                      : "直接编辑剧本 JSON，点击「应用预览」即可实时刷新左侧手机预览"}
-                  </span>
-                  <Button
-                    size="sm"
-                    title={withShortcutTitle("应用修改到预览", "mod+enter")}
-                    onClick={handleApplyJsonDraft}
-                    disabled={phoneLayout}
-                    className={phoneLayout ? "hidden" : undefined}
-                  >
-                    应用预览
-                    <ShortcutKbd
-                      keys="mod+enter"
-                      kbdClassName="border-primary-foreground/25 bg-primary-foreground/15 text-primary-foreground"
-                    />
-                  </Button>
-                </div>
-                <textarea
-                  value={jsonDraft}
-                  onChange={(e) => setJsonDraft(e.target.value)}
-                  readOnly={phoneLayout}
-                  spellCheck={false}
-                  className="min-h-0 flex-1 resize-none rounded-lg border border-border bg-card p-3.5 font-mono-tabular text-xs leading-relaxed text-foreground outline-none focus:border-ring"
                 />
               </div>
             </TabsContent>

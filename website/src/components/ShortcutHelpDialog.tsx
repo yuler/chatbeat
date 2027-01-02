@@ -146,7 +146,10 @@ export function ShortcutHelpDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[88vh] overflow-y-auto sm:max-w-3xl lg:max-w-5xl">
+      <DialogContent
+        data-shortcut-help="true"
+        className="max-h-[88vh] overflow-y-auto sm:max-w-3xl lg:max-w-5xl"
+      >
         <DialogHeader>
           <div className="flex flex-wrap items-center justify-between gap-3 pr-6">
             <div>
@@ -156,6 +159,7 @@ export function ShortcutHelpDialog({
               </DialogTitle>
               <DialogDescription className="mt-1">
                 文本输入框内默认屏蔽普通快捷键（放行 Esc 失焦、
+                {formatShortcutToken("mod+K")} 快速操作面板、
                 {formatShortcutToken("mod+B")} 侧边栏、
                 {formatShortcutToken("alt+shift+T")} 主题及 JSON 编辑应用），弹窗或菜单打开时自动暂停背景快捷键。
               </DialogDescription>

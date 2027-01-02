@@ -83,6 +83,28 @@ export function hasOpenModalDialog(): boolean {
   );
 }
 
+/**
+ * Returns true when a business modal dialog (create/edit/export/confirm/rename/etc.)
+ * is open, ignoring the command palette itself and the shortcut help dialog.
+ */
+export function hasOpenBusinessModalDialog(): boolean {
+  if (typeof document === "undefined") return false;
+  const dialogs = document.querySelectorAll(
+    "[role='dialog'], [role='alertdialog'], [data-slot='dialog-content'], [data-slot='alert-dialog-content']",
+  );
+  for (const el of dialogs) {
+    if (
+      el.hasAttribute("data-command-palette") ||
+      el.hasAttribute("data-shortcut-help") ||
+      el.closest("[data-command-palette], [data-shortcut-help]")
+    ) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
 export function hasOpenFloatingMenu(): boolean {
   if (typeof document === "undefined") return false;
   return Boolean(

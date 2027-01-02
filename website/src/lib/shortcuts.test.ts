@@ -16,6 +16,8 @@ describe("shortcuts formatting & registry", () => {
   });
 
   it("formats canonical combos for macOS, Windows, and Linux", () => {
+    expect(formatShortcutToken("mod+K", true)).toBe("⌘K");
+    expect(formatShortcutToken("mod+K", false)).toBe("Ctrl+K");
     expect(formatShortcutToken("mod+B", true)).toBe("⌘B");
     expect(formatShortcutToken("mod+B", false)).toBe("Ctrl+B");
     expect(formatShortcutToken("mod+B", "linux")).toBe("Ctrl+B");
@@ -75,6 +77,7 @@ describe("shortcuts formatting & registry", () => {
 
     const ids = SHORTCUT_GROUPS.flatMap((g) => g.items.map((i) => i.id));
     expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toContain("command-palette");
 
     expect(G_CHORD_ITEMS.map((i) => i.key)).toEqual(["P", "H", "C", "M", "R", "E"]);
   });

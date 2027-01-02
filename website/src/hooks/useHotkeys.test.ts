@@ -1,9 +1,17 @@
 import { describe, expect, it } from "bun:test";
 import {
+  hasOpenBusinessModalDialog,
   isEditableTarget,
   type KeyboardEventLike,
   matchesHotkey,
 } from "./useHotkeys";
+import {
+  getCommandPaletteOpen,
+  openCommandPalette,
+  resetShortcutStore,
+  setCommandPaletteOpen,
+  toggleCommandPaletteOpen,
+} from "./useShortcutStore";
 
 function makeEvent(partial: Partial<KeyboardEventLike>): KeyboardEventLike {
   return {
@@ -141,5 +149,80 @@ describe("matchesHotkey", () => {
     expect(
       matchesHotkey({ key: "Enter", mod: true }, makeEvent({ key: "Enter" })),
     ).toBe(false);
+  });
+});
+
+describe("hasOpenBusinessModalDialog", () => {
+  const makeFakeEl = (attrs: Record<string, string>) => ({
+    hasAttribute: (name: string) => Object.prototype.hasOwnProperty.call(attrs, name),
+    closest: (selector: string) => {
+      if (
+        selector.includes("data-command-palette") &&
+        Object.prototype.hasOwnProperty.call(attrs, "data-command-palette")
+      ) {
+        return {};
+      }
+      if (
+        selector.includes("data-shortcut-help") &&
+        Object.prototype.hasOwnProperty.call(attrs, "data-shortcut-help")
+      ) {
+        return {};
+      }
+      return null;
+    },
+  });
+
+  const withFakeDialogs = (
+    dialogs: Array<ReturnType<typeof makeFakeEl>>,
+    fn: () => void,
+  ) => {
+    const prev = globalThis.document;
+    (globalThis as unknown as { document: unknown }).document = {
+      querySelectorAll: () => dialogs,
+    };
+    try {
+      fn();
+    } finally {
+      (globalThis as unknown as { document: unknown }).document = prev;
+    }
+  };
+
+  it("ignores command palette and shortcut help dialogs", () => {
+    withFakeDialogs(
+      [
+        makeFakeEl({ "data-command-palette": "true" }),
+        makeFakeEl({ "data-shortcut-help": "true" }),
+      ],
+      () => {
+        expect(hasOpenBusinessModalDialog()).toBe(false);
+      },
+    );
+  });
+
+  it("detects business modal dialogs even alongside command/help dialogs", () => {
+    withFakeDialogs(
+      [
+        makeFakeEl({ "data-shortcut-help": "true" }),
+        makeFakeEl({ "data-slot": "dialog-content" }),
+      ],
+      () => {
+        expect(hasOpenBusinessModalDialog()).toBe(true);
+      },
+    );
+  });
+});
+
+describe("commandPalette store", () => {
+  it("opens, toggles, closes, and resets cleanly", () => {
+    resetShortcutStore();
+    expect(getCommandPaletteOpen()).toBe(false);
+    openCommandPalette();
+    expect(getCommandPaletteOpen()).toBe(true);
+    toggleCommandPaletteOpen();
+    expect(getCommandPaletteOpen()).toBe(false);
+    setCommandPaletteOpen(true);
+    expect(getCommandPaletteOpen()).toBe(true);
+    resetShortcutStore();
+    expect(getCommandPaletteOpen()).toBe(false);
   });
 });

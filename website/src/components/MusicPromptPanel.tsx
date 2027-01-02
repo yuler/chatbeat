@@ -64,6 +64,16 @@ export function GoogleFlowMusicLogo({ className }: { className?: string }) {
   );
 }
 
+export interface MusicPromptPanelActions {
+  copyFullPrompt: () => void;
+  copyLyrics: () => void;
+  openFlowMusic: () => void;
+  uploadAudio: () => void;
+  refreshAudioVersions: () => void;
+  selectAudioVersion: (versionId: string | null) => void;
+  hasLyrics: () => boolean;
+}
+
 interface MusicPromptPanelProps {
   projectSlug: string;
   episodeSlug: string;
@@ -75,6 +85,7 @@ interface MusicPromptPanelProps {
   onPauseVideo: () => void;
   active?: boolean;
   auditionSpaceHandlerRef?: React.MutableRefObject<(() => boolean) | null>;
+  actionsRef?: React.MutableRefObject<MusicPromptPanelActions | null>;
 }
 
 interface StyleCardItem {
@@ -383,6 +394,7 @@ export function MusicPromptPanel({
   onPauseVideo,
   active = true,
   auditionSpaceHandlerRef,
+  actionsRef,
 }: MusicPromptPanelProps) {
   const { notifications } = useWorkspaceContext();
 
@@ -587,9 +599,9 @@ export function MusicPromptPanel({
     };
   }, [projectSlug, episodeSlug, stopBackfillPolling]);
 
-  // Stop standalone audition if left video player starts playing
+  // Stop standalone audition if left video player starts playing or tab becomes inactive
   useEffect(() => {
-    if (isVideoPlaying && auditionAudioRef.current) {
+    if ((isVideoPlaying || !active) && auditionAudioRef.current) {
       auditionAudioRef.current.pause();
       auditionAudioRef.current.src = "";
       auditionAudioRef.current = null;
@@ -598,7 +610,7 @@ export function MusicPromptPanel({
       setAuditionTime(0);
       setAuditionDuration(0);
     }
-  }, [isVideoPlaying]);
+  }, [isVideoPlaying, active]);
 
   // Cleanup standalone audio on unmount or episode switch
   useEffect(() => {
@@ -1087,6 +1099,49 @@ export function MusicPromptPanel({
     };
     return () => {
       auditionSpaceHandlerRef.current = null;
+    };
+  });
+
+  // Expose imperative actions for CommandPalette / workspace-level triggers.
+  useEffect(() => {
+    if (!actionsRef) return;
+    actionsRef.current = {
+      copyFullPrompt: () => {
+        const idx = selectedSlots[0] ?? 0;
+        void handleCopyCard(idx);
+      },
+      copyLyrics: () => {
+        void handleCopyLyrics();
+      },
+      openFlowMusic: () => {
+        if (!launchingJobs && selectedSlots.length > 0) {
+          void handleGenerateSelectedStyles();
+        }
+      },
+      uploadAudio: () => {
+        if (!uploading) {
+          fileInputRef.current?.click();
+        }
+      },
+      refreshAudioVersions: () => {
+        if (!refreshingAudio) {
+          void handleRefreshAudioVersions(false);
+        }
+      },
+      selectAudioVersion: (versionId) => {
+        if (versionId === null) {
+          void handleSelectNoAudio();
+          return;
+        }
+        const target = audioVersions.find((v) => v.id === versionId);
+        if (target) {
+          void handleSelectVersion(target);
+        }
+      },
+      hasLyrics: () => Boolean(activeLyricsText.trim()),
+    };
+    return () => {
+      actionsRef.current = null;
     };
   });
 

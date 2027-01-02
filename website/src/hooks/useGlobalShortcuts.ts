@@ -4,6 +4,7 @@ import {
   clearPendingChord,
   getPendingChord,
   requestOpenProjectSwitcher,
+  requestToggleJsonPane,
   startPendingChord,
 } from "@/hooks/useShortcutStore";
 import type { EpisodeTabId } from "@/lib/shortcuts";
@@ -22,6 +23,7 @@ interface UseGlobalShortcutsArgs {
     episodeSlug: string,
     tab: EpisodeTabId,
   ) => void;
+  onOpenEpisodeJson: (projectSlug: string, episodeSlug: string) => void;
   onOpenLobby: () => void;
   onOpenGlobalCharacters: () => void;
   onOpenGlobalMemes: () => void;
@@ -50,6 +52,7 @@ export function useGlobalShortcuts({
   onSelectProject,
   onSelectEpisode,
   onSwitchEpisodeTab,
+  onOpenEpisodeJson,
   onOpenLobby,
   onOpenGlobalCharacters,
   onOpenGlobalMemes,
@@ -87,6 +90,18 @@ export function useGlobalShortcuts({
         : eps[0]?.slug) ?? null;
     if (!targetEpSlug) return;
     onSwitchEpisodeTab(activeProject.slug, targetEpSlug, tab);
+  };
+
+  const toggleEpisodeJson = () => {
+    if (requestToggleJsonPane()) return;
+    if (!activeProject) return;
+    const eps = activeProject.episodes;
+    const targetEpSlug =
+      (activeEpisodeSlug && eps.some((ep) => ep.slug === activeEpisodeSlug)
+        ? activeEpisodeSlug
+        : eps[0]?.slug) ?? null;
+    if (!targetEpSlug) return;
+    onOpenEpisodeJson(activeProject.slug, targetEpSlug);
   };
 
   const openCurrentEpisode = () => {
@@ -224,13 +239,14 @@ export function useGlobalShortcuts({
         preventDefault: true,
         handler: () => cycleEpisode(1),
       },
-      // Switch episode right-pane tabs with Alt+1..4
+      // Switch episode right-pane tabs with Alt+1..3, toggle JSON pane with Alt+4
       {
         code: "Digit1",
         alt: true,
         shift: false,
         ctrl: false,
         meta: false,
+        allowInInput: true,
         preventDefault: true,
         handler: () => switchTab("timeline"),
       },
@@ -240,6 +256,7 @@ export function useGlobalShortcuts({
         shift: false,
         ctrl: false,
         meta: false,
+        allowInInput: true,
         preventDefault: true,
         handler: () => switchTab("music-prompt"),
       },
@@ -249,6 +266,7 @@ export function useGlobalShortcuts({
         shift: false,
         ctrl: false,
         meta: false,
+        allowInInput: true,
         preventDefault: true,
         handler: () => switchTab("characters"),
       },
@@ -258,8 +276,9 @@ export function useGlobalShortcuts({
         shift: false,
         ctrl: false,
         meta: false,
+        allowInInput: true,
         preventDefault: true,
-        handler: () => switchTab("json"),
+        handler: () => toggleEpisodeJson(),
       },
     ],
     { scope: "global" },
