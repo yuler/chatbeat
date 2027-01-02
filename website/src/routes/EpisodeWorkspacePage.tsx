@@ -3,37 +3,24 @@ import {
   DEFAULT_EFFECT_DURATIONS,
   DEFAULT_LYRIC_POSITION,
   directSceneMessages,
-  FEATURED_CAMERA_EFFECTS,
-  FEATURED_LYRIC_STYLES,
-  FEATURED_SCENE_TRANSITIONS,
-  FEATURED_STRIP_MOTIONS,
-  FEATURED_STRIP_VFX,
   formatSec,
-  getEffectDurationSec,
   getNextTransitionSeed,
   getSortedScenes,
-  normalizeCameraEffectType,
   resolveLyricStyles,
   resolveParticipants,
   resolveSceneTransitions,
-  type CameraEffectType,
   type CharacterWithUsage,
   type ChatMessage,
   type DirectedMessageCue,
   type EpisodeScript,
   type FeaturedCameraEffectType,
-  type FeaturedStripMotionPreset,
-  type FeaturedStripVfxBackdrop,
   type LyricAnimationStyle,
   type LyricPosition,
   type LyricStyle,
   type MemeAsset,
-  type Participant,
   type ResolvedSceneTransition,
   type SceneTransition,
   type StageMode,
-  type StripMotionPreset,
-  type StripVfxBackdrop,
   type StripWallpaperPreset,
   type ThemeMode,
 } from "@chatbeat/shared";
@@ -42,21 +29,19 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Clapperboard,
   Code2,
   Download,
   Film,
   ImagePlus,
-  Info,
   ListVideo,
   LocateFixed,
+  Maximize2,
+  Minimize2,
   Moon,
-  Music,
+  MoreHorizontal,
   Pause,
   Play,
-  Shuffle,
   Smartphone,
-  Sparkles,
   Sun,
   Users,
   Volume2,
@@ -64,9 +49,9 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
-import { CharacterAvatar } from "@/components/CharacterAvatar";
 import { EpisodeCharactersPanel } from "@/components/EpisodeCharactersPanel";
 import { ExportVideoDialog } from "@/components/ExportVideoDialog";
+import { FitPhonePreview } from "@/components/FitPhonePreview";
 import { MemeLibraryDialog } from "@/components/MemeLibraryDialog";
 import {
   GoogleFlowMusicLogo,
@@ -79,6 +64,7 @@ import {
 } from "@/components/IPhoneProFrame";
 import { SidebarToggleButton } from "@/components/SidebarToggleButton";
 import { StudioThemeToggle } from "@/components/StudioThemeToggle";
+import { TimelineCueList } from "@/components/TimelineCueList";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -97,39 +83,20 @@ import {
 } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useHotkeys } from "@/hooks/useHotkeys";
+import { useCompactLayout, usePhoneLayout } from "@/hooks/useMediaQuery";
 import { useWorkspaceContext } from "@/layouts/WorkspaceLayout";
 import { api } from "@/lib/api";
 import { type EpisodeTabId, withShortcutTitle } from "@/lib/shortcuts";
+import {
+  buildTimelineGroups,
+  EFFECT_LABELS,
+  flattenTimelineGroups,
+  LYRIC_STYLE_LABELS,
+  TRANSITION_LABELS,
+  type CueFilter,
+} from "@/lib/timelineCues";
 import { cn } from "@/lib/utils";
 import { ChatBeatComposition } from "@/remotion/ChatBeatComposition";
-
-type CueFilter = "all" | "message" | "effect" | "lyric";
-
-const STRIP_MOTION_LABELS: Record<StripMotionPreset, string> = {
-  auto: "自动",
-  pop: "居中弹出",
-  "clone-stack": "6行刷屏",
-  "stamp-pile": "盖章叠满屏",
-  "echo-trail": "三层重影",
-  "pan-scan": "特写扫词",
-  "wipe-reveal": "擦除显现",
-  "wave-ribbon": "波浪丝带",
-  "page-curl": "3D卷页",
-  "whip-slide": "高速横甩",
-  "diag-tilt": "斜切滑入",
-  "mirror-tile": "倾斜平铺",
-  "rgb-scream": "高音色散",
-};
-
-const STRIP_VFX_LABELS: Record<StripVfxBackdrop, string> = {
-  auto: "自动",
-  none: "黑底",
-  fire: "红火焰",
-  hearts: "粉爱心",
-  speedlines: "速度线",
-  sparks: "电火花",
-  impact: "冲击线",
-};
 
 const STRIP_WALLPAPER_OPTIONS: ReadonlyArray<{
   value: StripWallpaperPreset;
@@ -141,13 +108,6 @@ const STRIP_WALLPAPER_OPTIONS: ReadonlyArray<{
   { value: "warm-paper", label: "暖白纸感" },
 ];
 
-const CUE_FILTER_OPTIONS: ReadonlyArray<{ value: CueFilter; label: string }> = [
-  { value: "all", label: "全部事件" },
-  { value: "message", label: "仅气泡消息" },
-  { value: "effect", label: "仅镜头特效" },
-  { value: "lyric", label: "仅内心歌词" },
-];
-
 const PLAYBACK_RATE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
   { value: "0.5", label: "0.5x" },
   { value: "0.75", label: "0.75x" },
@@ -156,33 +116,6 @@ const PLAYBACK_RATE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
   { value: "1.5", label: "1.5x" },
   { value: "2", label: "2x" },
 ];
-
-interface CueItem {
-  key: string;
-  kind: "scene" | "message" | "effect" | "lyric";
-  sceneId?: string;
-  senderId?: string;
-  targetId: string;
-  label: string;
-  time: number;
-}
-
-function resolveParticipantAvatarSrc(
-  participant: Participant | undefined,
-  episodeBaseUrl: string,
-): string | null {
-  if (!participant?.avatar) return null;
-  const raw = participant.avatar;
-  if (
-    raw.startsWith("http") ||
-    raw.startsWith("/") ||
-    raw.startsWith("data:") ||
-    raw.startsWith("blob:")
-  ) {
-    return raw;
-  }
-  return `${episodeBaseUrl}/${raw}`;
-}
 
 const PHONE_FRAME_STORAGE_KEY = "chatbeat.phone-frame";
 
@@ -196,113 +129,6 @@ function readSavedPhoneFrame(): IPhoneFrameVariant | null {
     // ignore storage errors
   }
   return null;
-}
-
-const EFFECT_LABELS: Record<CameraEffectType, string> = {
-  "zoom-punch": "聚焦推镜",
-  shake: "短促晃动",
-  twist: "戏剧反转",
-  glitch: "瞬时故障",
-  heartbeat: "聚焦推镜",
-  "beat-pulse": "短促晃动",
-  flash: "短促晃动",
-};
-
-const TRANSITION_LABELS: Record<SceneTransition, string> = {
-  random: "随机",
-  "slide-left": "微信推拉",
-  "notif-drop": "消息横幅",
-  "snap-cut": "干脆闪切",
-  "slide-up": "抽屉上滑",
-  none: "无切换",
-  flip: "3D 翻页 (旧)",
-  "zoom-in": "镜头闪切 (旧)",
-  "slide-right": "右滑返回",
-  fade: "淡入淡出",
-};
-
-const LYRIC_STYLE_LABELS: Record<LyricStyle, string> = {
-  auto: "自动",
-  slam: "重击闪入",
-  double: "双压 ×2",
-  "pop-word": "逐词快闪",
-  "kinetic-slide": "斜切滑入",
-};
-
-function summarizeMessage(msg: ChatMessage): string {
-  switch (msg.type) {
-    case "time-divider":
-      return `⏰ ${msg.text}`;
-    case "recall":
-      return `↩ ${msg.text}`;
-    case "text":
-      return `${msg.text}${msg.rejected ? " [!]" : ""}`;
-    case "image":
-      return `🖼 ${msg.caption ?? msg.emojiSticker ?? "图片"}`;
-    case "red-packet":
-      return `🧧 红包: ${msg.title}`;
-    case "transfer":
-      return `💸 转账 ¥${msg.amount}`;
-    case "voice":
-      return `🎤 语音 ${msg.durationSec}" ${msg.transcript ?? ""}`;
-  }
-}
-
-function buildCueList(script: EpisodeScript, filter: CueFilter): CueItem[] {
-  const items: CueItem[] = [];
-
-  if (filter === "all" || filter === "message") {
-    for (const scene of script.scenes) {
-      if (filter === "all") {
-        items.push({
-          key: `scene:${scene.id}`,
-          kind: "scene",
-          sceneId: scene.id,
-          targetId: scene.id,
-          label: `切页 -> ${scene.title}`,
-          time: scene.startTime,
-        });
-      }
-      for (const msg of scene.messages) {
-        items.push({
-          key: `msg:${scene.id}:${msg.id}`,
-          kind: "message",
-          sceneId: scene.id,
-          senderId: "senderId" in msg ? msg.senderId : undefined,
-          targetId: msg.id,
-          label: summarizeMessage(msg),
-          time: msg.time,
-        });
-      }
-    }
-  }
-
-  if (filter === "all" || filter === "effect") {
-    for (const effect of script.effects ?? []) {
-      const dur = getEffectDurationSec(effect);
-      items.push({
-        key: `effect:${effect.id}`,
-        kind: "effect",
-        targetId: effect.id,
-        label: `✨ ${EFFECT_LABELS[effect.type] ?? effect.type} (${dur}s)`,
-        time: effect.startTime,
-      });
-    }
-  }
-
-  if (filter === "all" || filter === "lyric") {
-    for (const lyric of script.lyrics) {
-      items.push({
-        key: `lyric:${lyric.id}`,
-        kind: "lyric",
-        targetId: lyric.id,
-        label: `${lyric.intensity === "chorus" || lyric.intensity === "drop" ? "🔥 " : ""}${lyric.text}`,
-        time: lyric.startTime,
-      });
-    }
-  }
-
-  return items.sort((a, b) => a.time - b.time);
 }
 
 export function EpisodeWorkspacePage() {
@@ -427,6 +253,11 @@ export function EpisodeWorkspacePage() {
   const [isMuted, setIsMuted] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [autoFollow, setAutoFollow] = useState(true);
+  const phoneLayout = usePhoneLayout();
+  const compactLayout = useCompactLayout();
+  const [phonePreviewMode, setPhonePreviewMode] = useState<
+    "docked" | "collapsed" | "full"
+  >("docked");
 
   const activeProject = useMemo(
     () => projects.find((p) => p.slug === projectSlug) ?? null,
@@ -542,9 +373,13 @@ export function EpisodeWorkspacePage() {
     };
   }, [script, projectSlug, episodeSlug]);
 
-  const cues = useMemo(
-    () => (script ? buildCueList(script, cueFilter) : []),
+  const timelineGroups = useMemo(
+    () => (script ? buildTimelineGroups(script, cueFilter) : []),
     [script, cueFilter],
+  );
+  const cues = useMemo(
+    () => flattenTimelineGroups(timelineGroups),
+    [timelineGroups],
   );
 
   const resolvedParticipants = useMemo(
@@ -1351,11 +1186,11 @@ export function EpisodeWorkspacePage() {
           <button
             type="button"
             onClick={() => navigate("/projects")}
-            className="cursor-pointer truncate text-muted-foreground transition-colors hover:text-foreground"
+            className="hidden cursor-pointer truncate text-muted-foreground transition-colors hover:text-foreground lg:inline"
           >
             {activeProject?.name ?? projectSlug}
           </button>
-          <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+          <ChevronRight className="hidden size-3.5 shrink-0 text-muted-foreground lg:block" />
           <span className="truncate font-semibold text-foreground">
             {script.title}
           </span>
@@ -1364,7 +1199,7 @@ export function EpisodeWorkspacePage() {
           </Badge>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="hidden shrink-0 items-center gap-1.5 md:flex">
           {/* Stage Mode Switcher: Strip Stage vs Full Phone */}
           <div className="inline-flex h-8 items-center rounded-md border border-border bg-muted/40 p-0.5 text-xs">
             <button
@@ -1451,12 +1286,64 @@ export function EpisodeWorkspacePage() {
 
           <StudioThemeToggle />
         </div>
+
+        <div className="flex shrink-0 items-center gap-1 md:hidden">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setExportDialogOpen(true)}
+            aria-label="下载 / 导出视频"
+          >
+            <Download className="size-3.5" />
+            导出
+          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              aria-label="更多操作"
+              className="inline-flex size-8 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <MoreHorizontal className="size-4" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-44">
+              <DropdownMenuItem onClick={() => handleChangeStageMode("strip")}>
+                切片舞台
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => handleChangeStageMode("phone")}>
+                全屏微信
+              </DropdownMenuItem>
+              {activeStageMode === "strip" ? (
+                <DropdownMenuItem onClick={() => setMemeDialogOpen(true)}>
+                  梗图库 ({memes.length})
+                </DropdownMenuItem>
+              ) : null}
+              <DropdownMenuItem onClick={toggleSfx}>
+                提示音: {script.soundEffects ? "开" : "关"}
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={toggleWechatTheme}>
+                微信主题: {wechatTheme === "light" ? "浅色" : "深色"}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <StudioThemeToggle />
+        </div>
       </header>
 
       {/* Main split body: Left fixed-width 9:16 Phone Preview + Right full-width Editor */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden bg-background lg:grid-cols-[420px_1fr]">
+      <div
+        className={
+          phoneLayout
+            ? "grid min-h-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] overflow-hidden bg-background"
+            : "grid min-h-0 flex-1 grid-cols-1 overflow-hidden bg-background md:grid-cols-[minmax(220px,280px)_1fr] lg:grid-cols-[420px_1fr]"
+        }
+      >
         {/* Phone preview pane */}
-        <section className="flex flex-col items-center justify-between gap-3 overflow-y-auto border-b border-border bg-card/50 px-5 py-4 lg:border-b-0 lg:border-r">
+        <section
+          className={
+            phoneLayout && phonePreviewMode === "full"
+              ? "fixed inset-0 z-40 flex flex-col items-center justify-between gap-3 overflow-hidden bg-background px-4 py-3"
+              : "flex min-w-0 flex-col items-center justify-between gap-3 overflow-x-hidden overflow-y-auto border-b border-border bg-card/50 px-3 py-3 md:border-b-0 md:border-r md:px-4 md:py-4"
+          }
+        >
           <div className="flex w-full items-center justify-between gap-2 text-[11px] text-muted-foreground">
             <span className="truncate font-mono-tabular">
               {script.width}×{script.height} · {script.fps}fps · {script.durationSec}s
@@ -1538,6 +1425,51 @@ export function EpisodeWorkspacePage() {
             </div>
           </div>
 
+          {phoneLayout ? (
+            <div className="flex w-full items-center justify-end gap-1">
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() =>
+                  setPhonePreviewMode((mode) =>
+                    mode === "collapsed" ? "docked" : "collapsed",
+                  )
+                }
+              >
+                {phonePreviewMode === "collapsed" ? "展开预览" : "收起预览"}
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={phonePreviewMode === "full" ? "退出全屏预览" : "全屏预览"}
+                onClick={() =>
+                  setPhonePreviewMode((mode) => (mode === "full" ? "docked" : "full"))
+                }
+              >
+                {phonePreviewMode === "full" ? (
+                  <Minimize2 className="size-3.5" />
+                ) : (
+                  <Maximize2 className="size-3.5" />
+                )}
+              </Button>
+            </div>
+          ) : null}
+
+          <div
+            className={
+              phoneLayout && phonePreviewMode === "collapsed" ? "hidden" : "contents"
+            }
+          >
+          <FitPhonePreview
+            enabled={compactLayout}
+            className={
+              phoneLayout && phonePreviewMode === "full"
+                ? "flex min-h-0 w-full flex-1 items-center justify-center"
+                : phoneLayout
+                  ? "flex h-[28dvh] w-full items-start justify-center"
+                  : "flex max-h-[calc(100dvh-12rem)] w-full items-start justify-center"
+            }
+          >
           <IPhoneProFrame variant={activeFrame}>
             <div ref={phoneViewportRef} className="relative h-full w-full">
               <Player
@@ -1631,6 +1563,8 @@ export function EpisodeWorkspacePage() {
               )}
             </div>
           </IPhoneProFrame>
+          </FitPhonePreview>
+          </div>
 
           {/* External transport bar */}
           <div className="w-full">
@@ -1756,8 +1690,8 @@ export function EpisodeWorkspacePage() {
             onValueChange={(val) => handleSelectTab(val as EpisodeTabId)}
             className="flex min-h-0 flex-1 flex-col"
           >
-            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-4 py-2">
-              <TabsList>
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-3 py-2 md:px-4">
+              <TabsList className="min-w-0 max-w-full flex-1 overflow-x-auto">
                 <TabsTrigger
                   value="timeline"
                   title={withShortcutTitle("事件时间轴", "alt+1")}
@@ -1830,594 +1764,37 @@ export function EpisodeWorkspacePage() {
               value="timeline"
               className="flex min-h-0 flex-1 flex-col overflow-hidden p-4"
             >
-              <div className="flex min-h-0 w-full flex-1 flex-col gap-3 overflow-hidden">
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-3.5 py-3">
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-semibold text-foreground">
-                    事件时间轴
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-muted-foreground">
-                    当前筛选：{cues.length} 个时间点 · 点击任意条目可跳转预览
-                    {autoFollow ? " · 已自动跟随播放" : " · 已暂停自动跟随"}
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <Select
-                    value={cueFilter}
-                    items={CUE_FILTER_OPTIONS}
-                    onValueChange={(value) => {
-                      if (value) setCueFilter(value as CueFilter);
-                    }}
-                  >
-                    <SelectTrigger
-                      aria-label="筛选时间轴事件"
-                      title="筛选时间轴事件 (1~4)"
-                      className="min-w-28"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent align="end">
-                      {CUE_FILTER_OPTIONS.map((option, idx) => (
-                        <SelectItem key={option.value} value={option.value}>
-                          <span className="inline-flex items-center gap-1.5">
-                            <ShortcutKbd keys={String(idx + 1)} />
-                            <span>{option.label}</span>
-                          </span>
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-
-              <div
-                ref={cueListRef}
-                onWheel={() => {
+              <TimelineCueList
+                script={script}
+                groups={timelineGroups}
+                cues={cues}
+                cueFilter={cueFilter}
+                onCueFilterChange={setCueFilter}
+                autoFollow={autoFollow}
+                activePlaybackCueIdx={activePlaybackCueIdx}
+                cueListRef={cueListRef}
+                cueItemRefs={cueItemRefs}
+                onUserScroll={() => {
                   if (autoFollow) setAutoFollow(false);
                 }}
-                onTouchMove={() => {
-                  if (autoFollow) setAutoFollow(false);
+                onSeekCue={(time) => {
+                  setAutoFollow(true);
+                  seekToSec(time);
                 }}
-                className="grid min-h-0 flex-1 grid-cols-1 content-start gap-1.5 overflow-y-auto pr-1 2xl:grid-cols-2"
-              >
-                {cues.map((cue, idx) => {
-                  const isHighlighted = idx === activePlaybackCueIdx;
-                  const isPassed =
-                    activePlaybackCueIdx >= 0 && idx < activePlaybackCueIdx;
-                  const sender =
-                    cue.kind === "message" && cue.senderId
-                      ? resolvedParticipants[cue.senderId]
-                      : undefined;
-                  const prevCue = idx > 0 ? cues[idx - 1] : null;
-                  const isConsecutiveSameSender = Boolean(
-                    cue.kind === "message" &&
-                      cue.senderId &&
-                      prevCue &&
-                      prevCue.kind === "message" &&
-                      prevCue.senderId === cue.senderId &&
-                      prevCue.sceneId === cue.sceneId,
-                  );
-
-                  const sceneObj =
-                    cue.kind === "scene"
-                      ? script.scenes.find((s) => s.id === cue.targetId)
-                      : undefined;
-                  const isFirstScene =
-                    cue.kind === "scene" && cue.targetId === firstSceneId;
-                  const sceneTransitionValue: SceneTransition =
-                    sceneObj?.transition ?? "random";
-                  const sceneResolvedStyle =
-                    cue.kind === "scene"
-                      ? (resolvedTransitions[cue.targetId] ?? "slide-left")
-                      : undefined;
-                  const isLegacySceneTransition =
-                    sceneTransitionValue === "flip" ||
-                    sceneTransitionValue === "zoom-in" ||
-                    sceneTransitionValue === "slide-right" ||
-                    sceneTransitionValue === "fade";
-
-                  const sceneTransitionOptions: Array<{
-                    value: SceneTransition;
-                    label: string;
-                  }> =
-                    cue.kind === "scene" && sceneObj && !isFirstScene
-                      ? [
-                          {
-                            value: "random",
-                            label: `随机 (${sceneResolvedStyle ? TRANSITION_LABELS[sceneResolvedStyle] : ""})`,
-                          },
-                          ...FEATURED_SCENE_TRANSITIONS.map((mode) => ({
-                            value: mode,
-                            label: TRANSITION_LABELS[mode],
-                          })),
-                          ...(isLegacySceneTransition
-                            ? [
-                                {
-                                  value: sceneTransitionValue,
-                                  label:
-                                    TRANSITION_LABELS[sceneTransitionValue],
-                                },
-                              ]
-                            : []),
-                          { value: "none", label: TRANSITION_LABELS.none },
-                        ]
-                      : [];
-
-                  const msgObj =
-                    cue.kind === "message" && cue.sceneId
-                      ? script.scenes
-                          .find((s) => s.id === cue.sceneId)
-                          ?.messages.find((m) => m.id === cue.targetId)
-                      : undefined;
-                  const directedMsg =
-                    cue.kind === "message" && cue.sceneId
-                      ? directedMessageMap[`${cue.sceneId}:${cue.targetId}`]
-                      : undefined;
-
-                  const effectObj =
-                    cue.kind === "effect"
-                      ? script.effects?.find((ef) => ef.id === cue.targetId)
-                      : undefined;
-
-                  const lyricObj =
-                    cue.kind === "lyric"
-                      ? script.lyrics.find((l) => l.id === cue.targetId)
-                      : undefined;
-                  const lyricStyleValue: LyricStyle = lyricObj?.style ?? "auto";
-                  const lyricResolvedStyle = lyricObj
-                    ? (resolvedLyricStyles[lyricObj.id] ?? "slam")
-                    : undefined;
-                  const lyricStyleOptions: Array<{
-                    value: LyricStyle;
-                    label: string;
-                  }> = lyricObj
-                    ? [
-                        {
-                          value: "auto",
-                          label: `自动 (${lyricResolvedStyle ? LYRIC_STYLE_LABELS[lyricResolvedStyle] : ""})`,
-                        },
-                        ...FEATURED_LYRIC_STYLES.map((st) => ({
-                          value: st,
-                          label: LYRIC_STYLE_LABELS[st],
-                        })),
-                      ]
-                    : [];
-
-                  const effectTypeOptions = FEATURED_CAMERA_EFFECTS.map(
-                    (efType) => ({
-                      value: efType,
-                      label: EFFECT_LABELS[efType],
-                    }),
-                  );
-
-                  return (
-                    <div
-                      key={cue.key}
-                      ref={(el) => {
-                        if (el) {
-                          cueItemRefs.current.set(cue.key, el);
-                        } else {
-                          cueItemRefs.current.delete(cue.key);
-                        }
-                      }}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => {
-                        setAutoFollow(true);
-                        seekToSec(cue.time);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          setAutoFollow(true);
-                          seekToSec(cue.time);
-                        }
-                      }}
-                      className={cn(
-                        "grid w-full cursor-pointer grid-cols-[116px_38px_1fr_64px] items-center gap-2 rounded-md border px-3 py-2 text-left text-xs transition-colors",
-                        isHighlighted
-                          ? "border-foreground bg-accent font-medium text-foreground shadow-xs"
-                          : isPassed
-                            ? "border-border/70 bg-card/60 text-muted-foreground hover:bg-muted/70 hover:text-foreground"
-                            : "border-border bg-card text-foreground/90 hover:bg-muted/70",
-                      )}
-                    >
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        {cue.kind === "message" && cue.senderId ? (
-                          isConsecutiveSameSender ? (
-                            <span
-                              aria-hidden="true"
-                              className="h-6 w-full"
-                            />
-                          ) : (
-                            <>
-                              <CharacterAvatar
-                                previewSrc={resolveParticipantAvatarSrc(
-                                  sender,
-                                  episodeBaseUrl,
-                                )}
-                                fallbackName={sender?.name ?? cue.senderId}
-                                fallbackColor={sender?.avatarColor}
-                                fallbackText={sender?.avatarText}
-                                size="sm"
-                                className="size-6 rounded-full text-[10px]"
-                              />
-                              <span
-                                className={cn(
-                                  "truncate text-[11px] font-medium",
-                                  isHighlighted
-                                    ? "text-foreground"
-                                    : isPassed
-                                      ? "text-muted-foreground"
-                                      : "text-foreground/85",
-                                )}
-                                title={sender?.name ?? cue.senderId}
-                              >
-                                {sender?.name ?? cue.senderId}
-                              </span>
-                            </>
-                          )
-                        ) : (
-                          <>
-                            <span
-                              title={
-                                cue.kind === "scene"
-                                  ? "切页"
-                                  : cue.kind === "effect"
-                                    ? "特效"
-                                    : cue.kind === "lyric"
-                                      ? "歌词"
-                                      : "系统"
-                              }
-                              className={cn(
-                                "flex size-6 shrink-0 items-center justify-center rounded-full",
-                                cue.kind === "scene"
-                                  ? "bg-primary text-primary-foreground"
-                                  : cue.kind === "effect"
-                                    ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
-                                    : cue.kind === "lyric"
-                                      ? "bg-violet-500/15 text-violet-600 dark:text-violet-400"
-                                      : "bg-muted text-muted-foreground",
-                              )}
-                            >
-                              {cue.kind === "scene" ? (
-                                <Clapperboard className="size-3.5" />
-                              ) : cue.kind === "effect" ? (
-                                <Sparkles className="size-3.5" />
-                              ) : cue.kind === "lyric" ? (
-                                <Music className="size-3.5" />
-                              ) : (
-                                <Info className="size-3.5" />
-                              )}
-                            </span>
-                            <span className="truncate text-[11px] font-medium text-muted-foreground">
-                              {cue.kind === "scene"
-                                ? "切页"
-                                : cue.kind === "effect"
-                                  ? "特效"
-                                  : cue.kind === "lyric"
-                                    ? "歌词"
-                                    : "系统"}
-                            </span>
-                          </>
-                        )}
-                      </div>
-                      <span className="font-mono-tabular text-[11px] text-muted-foreground">
-                        #{idx + 1}
-                      </span>
-                      <div className="flex min-w-0 items-center justify-between gap-2">
-                        <span className="truncate">{cue.label}</span>
-
-                        {activeStageMode === "strip" &&
-                          cue.kind === "message" &&
-                          cue.sceneId &&
-                          msgObj && (
-                            <div
-                              className="flex shrink-0 items-center gap-1"
-                              onClick={(e) => e.stopPropagation()}
-                              onKeyDown={(e) => e.stopPropagation()}
-                            >
-                              {/* Motion preset */}
-                              <Select
-                                value={msgObj.motion ?? "auto"}
-                                items={[
-                                  {
-                                    value: "auto",
-                                    label: `动效:自动(${directedMsg ? STRIP_MOTION_LABELS[directedMsg.motion] : ""})`,
-                                  },
-                                  ...FEATURED_STRIP_MOTIONS.map((m) => ({
-                                    value: m,
-                                    label: STRIP_MOTION_LABELS[m],
-                                  })),
-                                ]}
-                                onValueChange={(value) => {
-                                  if (value && cue.sceneId) {
-                                    const nextMotion = value as StripMotionPreset;
-                                    handleUpdateMessageStripConfig(
-                                      cue.sceneId,
-                                      msgObj.id,
-                                      { motion: nextMotion },
-                                      `气泡动效已设为：${STRIP_MOTION_LABELS[nextMotion]}`,
-                                    );
-                                  }
-                                }}
-                              >
-                                <SelectTrigger size="sm" aria-label="选择气泡动效">
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent align="end">
-                                  <SelectItem value="auto">
-                                    动效:自动(
-                                    {directedMsg
-                                      ? STRIP_MOTION_LABELS[directedMsg.motion]
-                                      : ""}
-                                    )
-                                  </SelectItem>
-                                  {FEATURED_STRIP_MOTIONS.map((m: FeaturedStripMotionPreset) => (
-                                    <SelectItem key={m} value={m}>
-                                      {STRIP_MOTION_LABELS[m]}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-
-                              {/* VFX backdrop */}
-                              <Select
-                                value={msgObj.vfx ?? "auto"}
-                                items={[
-                                  {
-                                    value: "auto",
-                                    label: `氛围:自动(${directedMsg ? STRIP_VFX_LABELS[directedMsg.vfx] : "黑底"})`,
-                                  },
-                                  ...FEATURED_STRIP_VFX.map((v) => ({
-                                    value: v,
-                                    label: STRIP_VFX_LABELS[v],
-                                  })),
-                                ]}
-                                onValueChange={(value) => {
-                                  if (value && cue.sceneId) {
-                                    const nextVfx = value as StripVfxBackdrop;
-                                    handleUpdateMessageStripConfig(
-                                      cue.sceneId,
-                                      msgObj.id,
-                                      { vfx: nextVfx },
-                                      `氛围特效已设为：${STRIP_VFX_LABELS[nextVfx]}`,
-                                    );
-                                  }
-                                }}
-                              >
-                                <SelectTrigger size="sm" aria-label="选择情绪氛围特效">
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent align="end">
-                                  <SelectItem value="auto">
-                                    氛围:自动(
-                                    {directedMsg
-                                      ? STRIP_VFX_LABELS[directedMsg.vfx]
-                                      : "黑底"}
-                                    )
-                                  </SelectItem>
-                                  {FEATURED_STRIP_VFX.map((v: FeaturedStripVfxBackdrop) => (
-                                    <SelectItem key={v} value={v}>
-                                      {STRIP_VFX_LABELS[v]}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-
-                              {/* Meme companion */}
-                              <Select
-                                value={msgObj.meme?.id ?? "auto"}
-                                items={[
-                                  {
-                                    value: "auto",
-                                    label: directedMsg?.meme
-                                      ? `梗图:自动(${memes.find((x) => x.id === directedMsg.meme?.id)?.name ?? "有"})`
-                                      : "梗图:自动(无)",
-                                  },
-                                  { value: "none", label: "无梗图" },
-                                  ...memes.map((mm) => ({
-                                    value: mm.id,
-                                    label: mm.name,
-                                  })),
-                                ]}
-                                onValueChange={(value) => {
-                                  if (value && cue.sceneId) {
-                                    if (value === "auto") {
-                                      handleUpdateMessageStripConfig(
-                                        cue.sceneId,
-                                        msgObj.id,
-                                        { meme: undefined },
-                                        "梗图伴舞已恢复自动导演",
-                                      );
-                                    } else if (value === "none") {
-                                      handleUpdateMessageStripConfig(
-                                        cue.sceneId,
-                                        msgObj.id,
-                                        { meme: { id: "none" } },
-                                        "已关闭该句梗图伴舞",
-                                      );
-                                    } else {
-                                      const picked = memes.find((x) => x.id === value);
-                                      handleUpdateMessageStripConfig(
-                                        cue.sceneId,
-                                        msgObj.id,
-                                        {
-                                          meme: {
-                                            ...msgObj.meme,
-                                            id: value,
-                                            src: picked?.src,
-                                          },
-                                        },
-                                        `梗图已设为：${picked?.name ?? value}`,
-                                      );
-                                    }
-                                  }
-                                }}
-                              >
-                                <SelectTrigger size="sm" aria-label="选择伴舞梗图">
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent align="end">
-                                  <SelectItem value="auto">
-                                    {directedMsg?.meme
-                                      ? `梗图:自动(${memes.find((x) => x.id === directedMsg.meme?.id)?.name ?? "有"})`
-                                      : "梗图:自动(无)"}
-                                  </SelectItem>
-                                  <SelectItem value="none">无梗图</SelectItem>
-                                  {memes.map((mm) => (
-                                    <SelectItem key={mm.id} value={mm.id}>
-                                      {mm.name}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                            </div>
-                          )}
-
-                        {cue.kind === "scene" && sceneObj && !isFirstScene && (
-                          <div
-                            className="flex shrink-0 items-center gap-1"
-                            onClick={(e) => e.stopPropagation()}
-                            onKeyDown={(e) => e.stopPropagation()}
-                          >
-                            <Select
-                              value={sceneTransitionValue}
-                              items={sceneTransitionOptions}
-                              onValueChange={(value) => {
-                                if (value) {
-                                  handleChangeSceneTransition(
-                                    sceneObj.id,
-                                    value as SceneTransition,
-                                  );
-                                }
-                              }}
-                            >
-                              <SelectTrigger
-                                size="sm"
-                                aria-label="选择场景切换风格"
-                              >
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent align="end">
-                                {sceneTransitionOptions.map((option) => (
-                                  <SelectItem
-                                    key={option.value}
-                                    value={option.value}
-                                  >
-                                    {option.label}
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
-
-                            {sceneTransitionValue === "random" && (
-                              <button
-                                type="button"
-                                title="重新随机切换风格"
-                                onClick={() =>
-                                  handleRerollSceneTransition(sceneObj.id)
-                                }
-                                className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded border border-input bg-background text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                              >
-                                <Shuffle className="size-3" />
-                              </button>
-                            )}
-                          </div>
-                        )}
-
-                        {cue.kind === "effect" && effectObj && (
-                          <div
-                            className="flex shrink-0 items-center gap-1"
-                            onClick={(e) => e.stopPropagation()}
-                            onKeyDown={(e) => e.stopPropagation()}
-                          >
-                            <Select
-                              value={normalizeCameraEffectType(effectObj.type)}
-                              items={effectTypeOptions}
-                              onValueChange={(value) => {
-                                if (value) {
-                                  handleChangeEffectType(
-                                    effectObj.id,
-                                    value as FeaturedCameraEffectType,
-                                  );
-                                }
-                              }}
-                            >
-                              <SelectTrigger
-                                size="sm"
-                                aria-label="选择镜头特效类型"
-                              >
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent align="end">
-                                {effectTypeOptions.map((option) => (
-                                  <SelectItem
-                                    key={option.value}
-                                    value={option.value}
-                                  >
-                                    {option.label}
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
-                          </div>
-                        )}
-
-                        {cue.kind === "lyric" && lyricObj && (
-                          <div
-                            className="flex shrink-0 items-center gap-1"
-                            onClick={(e) => e.stopPropagation()}
-                            onKeyDown={(e) => e.stopPropagation()}
-                          >
-                            <Select
-                              value={lyricStyleValue}
-                              items={lyricStyleOptions}
-                              onValueChange={(value) => {
-                                if (value) {
-                                  handleChangeLyricStyle(
-                                    lyricObj.id,
-                                    value as LyricStyle,
-                                  );
-                                }
-                              }}
-                            >
-                              <SelectTrigger
-                                size="sm"
-                                aria-label="选择歌词动效风格"
-                              >
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent align="end">
-                                {lyricStyleOptions.map((option) => (
-                                  <SelectItem
-                                    key={option.value}
-                                    value={option.value}
-                                  >
-                                    {option.label}
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
-                          </div>
-                        )}
-                      </div>
-                      <span
-                        className={cn(
-                          "text-right font-mono-tabular text-[11px]",
-                          isHighlighted
-                            ? "font-semibold text-foreground"
-                            : "text-muted-foreground",
-                        )}
-                      >
-                        {formatSec(cue.time)}
-                      </span>
-                    </div>
-                  );
-                })}
-                </div>
-              </div>
+                resolvedParticipants={resolvedParticipants}
+                episodeBaseUrl={episodeBaseUrl}
+                activeStageMode={activeStageMode}
+                firstSceneId={firstSceneId}
+                resolvedTransitions={resolvedTransitions}
+                resolvedLyricStyles={resolvedLyricStyles}
+                directedMessageMap={directedMessageMap}
+                memes={memes}
+                onChangeSceneTransition={handleChangeSceneTransition}
+                onRerollSceneTransition={handleRerollSceneTransition}
+                onUpdateMessageStripConfig={handleUpdateMessageStripConfig}
+                onChangeEffectType={handleChangeEffectType}
+                onChangeLyricStyle={handleChangeLyricStyle}
+              />
             </TabsContent>
 
             <TabsContent
@@ -2473,12 +1850,16 @@ export function EpisodeWorkspacePage() {
               <div className="flex min-h-0 w-full flex-1 flex-col gap-3 overflow-hidden">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs text-muted-foreground">
-                    直接编辑剧本 JSON，点击「应用预览」即可实时刷新左侧手机预览
+                    {phoneLayout
+                      ? "手机上仅可查看剧本 JSON，请在电脑上编辑"
+                      : "直接编辑剧本 JSON，点击「应用预览」即可实时刷新左侧手机预览"}
                   </span>
                   <Button
                     size="sm"
                     title={withShortcutTitle("应用修改到预览", "mod+enter")}
                     onClick={handleApplyJsonDraft}
+                    disabled={phoneLayout}
+                    className={phoneLayout ? "hidden" : undefined}
                   >
                     应用预览
                     <ShortcutKbd
@@ -2490,6 +1871,7 @@ export function EpisodeWorkspacePage() {
                 <textarea
                   value={jsonDraft}
                   onChange={(e) => setJsonDraft(e.target.value)}
+                  readOnly={phoneLayout}
                   spellCheck={false}
                   className="min-h-0 flex-1 resize-none rounded-lg border border-border bg-card p-3.5 font-mono-tabular text-xs leading-relaxed text-foreground outline-none focus:border-ring"
                 />

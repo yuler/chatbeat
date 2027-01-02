@@ -3,7 +3,14 @@ import type {
   ProjectWithEpisodes,
   ThemeMode,
 } from "@chatbeat/shared";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import {
   Outlet,
   useMatch,
@@ -17,6 +24,7 @@ import { ShortcutHelpController } from "@/components/ShortcutHelpDialog";
 import { Sidebar } from "@/components/Sidebar";
 import { useConfirm, type ConfirmOptions } from "@/components/ui/confirm-dialog";
 import { useGlobalShortcuts } from "@/hooks/useGlobalShortcuts";
+import { useCompactLayout } from "@/hooks/useMediaQuery";
 import { useStudioTheme, type StudioTheme } from "@/hooks/useStudioTheme";
 import { api } from "@/lib/api";
 import type { EpisodeTabId } from "@/lib/shortcuts";
@@ -25,6 +33,37 @@ import { cn } from "@/lib/utils";
 export const LAST_PROJECT_KEY = "chatbeat:lastProjectSlug";
 export const LAST_EPISODE_KEY = "chatbeat:lastEpisodeSlug";
 const SIDEBAR_COLLAPSED_KEY = "chatbeat:sidebarCollapsed";
+const SIDEBAR_WIDTH_KEY = "chatbeat:sidebarWidth";
+const SIDEBAR_WIDTH_MIN = 180;
+const SIDEBAR_WIDTH_MAX = 400;
+const SIDEBAR_WIDTH_DEFAULT = 224;
+
+function clampSidebarWidth(width: number): number {
+  return Math.min(
+    SIDEBAR_WIDTH_MAX,
+    Math.max(SIDEBAR_WIDTH_MIN, Math.round(width)),
+  );
+}
+
+function readSidebarWidth(): number {
+  try {
+    const raw = localStorage.getItem(SIDEBAR_WIDTH_KEY);
+    if (raw == null) return SIDEBAR_WIDTH_DEFAULT;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) return SIDEBAR_WIDTH_DEFAULT;
+    return clampSidebarWidth(parsed);
+  } catch {
+    return SIDEBAR_WIDTH_DEFAULT;
+  }
+}
+
+function persistSidebarWidth(width: number) {
+  try {
+    localStorage.setItem(SIDEBAR_WIDTH_KEY, String(width));
+  } catch {
+    // ignore
+  }
+}
 
 export interface WorkspaceContextValue {
   projects: ProjectWithEpisodes[];
@@ -72,6 +111,8 @@ export function WorkspaceLayout() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const compactLayout = useCompactLayout();
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "true";
@@ -79,6 +120,15 @@ export function WorkspaceLayout() {
       return false;
     }
   });
+  const [sidebarWidth, setSidebarWidth] = useState<number>(readSidebarWidth);
+  const [sidebarResizing, setSidebarResizing] = useState(false);
+  const [sidebarCollapseAnimating, setSidebarCollapseAnimating] =
+    useState(false);
+  const sidebarWidthRef = useRef(sidebarWidth);
+  const sidebarDragRef = useRef<{ startX: number; startWidth: number } | null>(
+    null,
+  );
+  const sidebarCollapseAnimTimerRef = useRef<number | null>(null);
 
   const [lastProjectSlug, setLastProjectSlug] = useState<string | null>(() => {
     try {
@@ -108,7 +158,39 @@ export function WorkspaceLayout() {
     episodeSlug: string;
   } | null>(null);
 
+  const startSidebarCollapseAnimation = useCallback(() => {
+    setSidebarCollapseAnimating(true);
+    if (sidebarCollapseAnimTimerRef.current !== null) {
+      window.clearTimeout(sidebarCollapseAnimTimerRef.current);
+    }
+    sidebarCollapseAnimTimerRef.current = window.setTimeout(() => {
+      setSidebarCollapseAnimating(false);
+      sidebarCollapseAnimTimerRef.current = null;
+    }, 220);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (sidebarCollapseAnimTimerRef.current !== null) {
+        window.clearTimeout(sidebarCollapseAnimTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!compactLayout) setMobileNavOpen(false);
+  }, [compactLayout]);
+
+  useEffect(() => {
+    if (compactLayout) setMobileNavOpen(false);
+  }, [compactLayout, params.projectSlug, params.episodeSlug, isLobbyActive, isGlobalCharactersActive, isCharactersActive]);
+
   const toggleSidebar = useCallback(() => {
+    if (compactLayout) {
+      setMobileNavOpen((prev) => !prev);
+      return;
+    }
+    startSidebarCollapseAnimation();
     setSidebarCollapsed((prev) => {
       const next = !prev;
       try {
@@ -118,15 +200,82 @@ export function WorkspaceLayout() {
       }
       return next;
     });
-  }, []);
+  }, [compactLayout, startSidebarCollapseAnimation]);
 
   const expandSidebar = useCallback(() => {
+    if (compactLayout) {
+      setMobileNavOpen(true);
+      return;
+    }
+    startSidebarCollapseAnimation();
     setSidebarCollapsed(false);
     try {
       localStorage.setItem(SIDEBAR_COLLAPSED_KEY, "false");
     } catch {
       // ignore
     }
+  }, [compactLayout, startSidebarCollapseAnimation]);
+
+  useEffect(() => {
+    if (!sidebarResizing) return;
+    const previousCursor = document.body.style.cursor;
+    const previousUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    return () => {
+      document.body.style.cursor = previousCursor;
+      document.body.style.userSelect = previousUserSelect;
+    };
+  }, [sidebarResizing]);
+
+  const handleSidebarResizePointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      sidebarDragRef.current = {
+        startX: event.clientX,
+        startWidth: sidebarWidthRef.current,
+      };
+      setSidebarResizing(true);
+    },
+    [],
+  );
+
+  const handleSidebarResizePointerMove = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      const drag = sidebarDragRef.current;
+      if (!drag) return;
+      const next = clampSidebarWidth(
+        drag.startWidth + (event.clientX - drag.startX),
+      );
+      sidebarWidthRef.current = next;
+      setSidebarWidth(next);
+    },
+    [],
+  );
+
+  const endSidebarResize = useCallback(() => {
+    if (!sidebarDragRef.current) return;
+    sidebarDragRef.current = null;
+    setSidebarResizing(false);
+    persistSidebarWidth(sidebarWidthRef.current);
+  }, []);
+
+  const handleSidebarResizePointerUp = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+      endSidebarResize();
+    },
+    [endSidebarResize],
+  );
+
+  const resetSidebarWidth = useCallback(() => {
+    sidebarWidthRef.current = SIDEBAR_WIDTH_DEFAULT;
+    setSidebarWidth(SIDEBAR_WIDTH_DEFAULT);
+    persistSidebarWidth(SIDEBAR_WIDTH_DEFAULT);
   }, []);
 
   const refreshProjects = useCallback(async () => {
@@ -373,7 +522,7 @@ export function WorkspaceLayout() {
       activeProject,
       studioTheme,
       toggleStudioTheme,
-      sidebarCollapsed,
+      sidebarCollapsed: compactLayout ? !mobileNavOpen : sidebarCollapsed,
       toggleSidebar,
       refreshProjects,
       confirm,
@@ -394,6 +543,8 @@ export function WorkspaceLayout() {
       studioTheme,
       toggleStudioTheme,
       sidebarCollapsed,
+      compactLayout,
+      mobileNavOpen,
       toggleSidebar,
       refreshProjects,
       confirm,
@@ -409,21 +560,47 @@ export function WorkspaceLayout() {
   );
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-background text-foreground">
+    <div className="flex h-dvh w-screen overflow-hidden bg-background text-foreground">
+      {compactLayout && mobileNavOpen ? (
+        <button
+          type="button"
+          aria-label="关闭侧边栏"
+          className="fixed inset-0 z-40 bg-black/40"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      ) : null}
       <div
-        aria-hidden={sidebarCollapsed}
+        aria-hidden={compactLayout ? !mobileNavOpen : sidebarCollapsed}
         className={cn(
-          "h-full shrink-0 overflow-hidden transition-[width,opacity] duration-200 ease-out",
-          sidebarCollapsed
-            ? "pointer-events-none w-0 opacity-0"
-            : "w-56 opacity-100",
+          "relative h-full shrink-0 overflow-hidden",
+          compactLayout
+            ? cn(
+                "fixed inset-y-0 left-0 z-50 shadow-xl transition-transform duration-200 ease-out",
+                mobileNavOpen ? "translate-x-0" : "pointer-events-none -translate-x-full",
+              )
+            : cn(
+                sidebarCollapseAnimating &&
+                  !sidebarResizing &&
+                  "transition-[width,opacity] duration-200 ease-out",
+                sidebarCollapsed
+                  ? "pointer-events-none w-0 opacity-0"
+                  : "opacity-100",
+              ),
         )}
+        style={
+          compactLayout
+            ? { width: Math.min(sidebarWidth, 320) }
+            : sidebarCollapsed
+              ? undefined
+              : { width: sidebarWidth }
+        }
       >
         <div
           className={cn(
-            "h-full w-56 transition-transform duration-200 ease-out",
-            sidebarCollapsed ? "-translate-x-4" : "translate-x-0",
+            "h-full transition-transform duration-200 ease-out",
+            !compactLayout && sidebarCollapsed ? "-translate-x-4" : "translate-x-0",
           )}
+          style={{ width: compactLayout ? Math.min(sidebarWidth, 320) : sidebarWidth }}
         >
           <Sidebar
             projects={projects}
@@ -443,6 +620,27 @@ export function WorkspaceLayout() {
             onDeleteEpisode={handleDeleteEpisode}
           />
         </div>
+        {!compactLayout && !sidebarCollapsed ? (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整侧边栏宽度"
+            aria-valuemin={SIDEBAR_WIDTH_MIN}
+            aria-valuemax={SIDEBAR_WIDTH_MAX}
+            aria-valuenow={sidebarWidth}
+            title="拖动调整宽度，双击恢复默认"
+            onPointerDown={handleSidebarResizePointerDown}
+            onPointerMove={handleSidebarResizePointerMove}
+            onPointerUp={handleSidebarResizePointerUp}
+            onPointerCancel={handleSidebarResizePointerUp}
+            onDoubleClick={resetSidebarWidth}
+            className={cn(
+              "absolute inset-y-0 right-0 z-20 w-1.5 cursor-col-resize touch-none",
+              "bg-transparent transition-colors hover:bg-primary/20",
+              sidebarResizing && "bg-primary/30",
+            )}
+          />
+        ) : null}
       </div>
 
       <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">

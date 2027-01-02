@@ -162,7 +162,7 @@ export function Sidebar({
   };
 
   return (
-    <aside className="flex h-full w-56 shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground select-none">
+    <aside className="flex h-full w-full shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground select-none">
       <ProjectSwitcher
         projects={projects}
         activeProject={activeProject}

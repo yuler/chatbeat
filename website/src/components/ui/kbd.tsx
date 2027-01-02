@@ -145,7 +145,11 @@ export function ShortcutKbd({
   return (
     <span
       aria-hidden="true"
-      className={cn("inline-flex shrink-0 items-center gap-0.5", className)}
+      className={cn(
+        "inline-flex shrink-0 items-center gap-0.5",
+        !alwaysShow && "max-md:hidden [@media(pointer:coarse)]:hidden",
+        className,
+      )}
     >
       {list.map((token, idx) => (
         <ShortcutToken
