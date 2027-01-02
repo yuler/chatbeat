@@ -6,6 +6,7 @@
   "permissions": [
     "activeTab",
     "downloads",
+    "notifications",
     "scripting",
     "sidePanel",
     "storage"
@@ -47,6 +48,16 @@
         "content.js"
       ],
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ],
+      "js": [
+        "studio-bridge.js"
+      ],
+      "run_at": "document_start"
     }
   ]
 }

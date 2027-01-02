@@ -32,7 +32,6 @@ import {
   Code2,
   Download,
   Film,
-  ImagePlus,
   ListVideo,
   LocateFixed,
   Maximize2,
@@ -52,7 +51,6 @@ import { useNavigate, useParams, useSearchParams } from "react-router";
 import { EpisodeCharactersPanel } from "@/components/EpisodeCharactersPanel";
 import { ExportVideoDialog } from "@/components/ExportVideoDialog";
 import { FitPhonePreview } from "@/components/FitPhonePreview";
-import { MemeLibraryDialog } from "@/components/MemeLibraryDialog";
 import {
   GoogleFlowMusicLogo,
   MusicPromptPanel,
@@ -196,7 +194,6 @@ export function EpisodeWorkspacePage() {
   const [cueFilter, setCueFilter] = useState<CueFilter>("all");
   const [statusText, setStatusText] = useState<string>("");
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
-  const [memeDialogOpen, setMemeDialogOpen] = useState(false);
   const [memes, setMemes] = useState<MemeAsset[]>(() => [...BUILTIN_MEME_PACK]);
 
   useEffect(() => {
@@ -1200,73 +1197,6 @@ export function EpisodeWorkspacePage() {
         </div>
 
         <div className="hidden shrink-0 items-center gap-1.5 md:flex">
-          {/* Stage Mode Switcher: Strip Stage vs Full Phone */}
-          <div className="inline-flex h-8 items-center rounded-md border border-border bg-muted/40 p-0.5 text-xs">
-            <button
-              type="button"
-              onClick={() => handleChangeStageMode("strip")}
-              className={cn(
-                "inline-flex h-7 cursor-pointer items-center gap-1 rounded px-2 font-medium transition-colors",
-                activeStageMode === "strip"
-                  ? "bg-background text-foreground shadow-xs"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-              title="爆款切片舞台：黑底居中切片 + 6大动效族 + 梗图伴舞"
-            >
-              <Film className="size-3.5" />
-              <span>切片舞台</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleChangeStageMode("phone")}
-              className={cn(
-                "inline-flex h-7 cursor-pointer items-center gap-1 rounded px-2 font-medium transition-colors",
-                activeStageMode === "phone"
-                  ? "bg-background text-foreground shadow-xs"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-              title="全屏原生微信聊天舞台"
-            >
-              <Smartphone className="size-3.5" />
-              <span className="hidden sm:inline">全屏微信</span>
-            </button>
-          </div>
-
-          {activeStageMode === "strip" && (
-            <>
-              <Select
-                value={script.stripWallpaper ?? "default"}
-                items={[...STRIP_WALLPAPER_OPTIONS]}
-                onValueChange={(val) => {
-                  if (val) {
-                    handleChangeStripWallpaper(val as StripWallpaperPreset);
-                  }
-                }}
-              >
-                <SelectTrigger size="sm" className="h-8 w-24 text-xs" aria-label="选择切片壁纸">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent align="end">
-                  {STRIP_WALLPAPER_OPTIONS.map((opt) => (
-                    <SelectItem key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setMemeDialogOpen(true)}
-                title="管理与上传梗图伴舞素材（PNG/WebP/GIF）"
-              >
-                <ImagePlus className="size-3.5" />
-                <span className="hidden md:inline">梗图库 ({memes.length})</span>
-              </Button>
-            </>
-          )}
-
           <Button
             variant="outline"
             size="sm"
@@ -1312,8 +1242,8 @@ export function EpisodeWorkspacePage() {
                 全屏微信
               </DropdownMenuItem>
               {activeStageMode === "strip" ? (
-                <DropdownMenuItem onClick={() => setMemeDialogOpen(true)}>
-                  梗图库 ({memes.length})
+                <DropdownMenuItem onClick={() => navigate("/memes")}>
+                  全局梗图库 ({memes.length})
                 </DropdownMenuItem>
               ) : null}
               <DropdownMenuItem onClick={toggleSfx}>
@@ -1344,84 +1274,149 @@ export function EpisodeWorkspacePage() {
               : "flex min-w-0 flex-col items-center justify-between gap-3 overflow-x-hidden overflow-y-auto border-b border-border bg-card/50 px-3 py-3 md:border-b-0 md:border-r md:px-4 md:py-4"
           }
         >
-          <div className="flex w-full items-center justify-between gap-2 text-[11px] text-muted-foreground">
-            <span className="truncate font-mono-tabular">
-              {script.width}×{script.height} · {script.fps}fps · {script.durationSec}s
-            </span>
-
-            <div className="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                onClick={toggleWechatTheme}
-                title={withShortcutTitle(
-                  "切换项目内微信聊天界面明暗主题（自动保存）",
-                  "T",
-                )}
-                aria-label="切换微信明暗主题"
-                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border bg-background/80 px-2 text-[11px] font-medium text-foreground transition-colors hover:bg-accent"
-              >
-                {wechatTheme === "light" ? (
-                  <Sun className="size-3 shrink-0 text-amber-500" />
-                ) : (
-                  <Moon className="size-3 shrink-0 text-muted-foreground" />
-                )}
-                <span>{wechatTheme === "light" ? "浅色" : "深色"}</span>
-                <ShortcutKbd keys="T" />
-              </button>
-
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  aria-label="切换手机边框样式"
-                  title={withShortcutTitle("循环切换手机边框样式", "V")}
-                  className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-border bg-background/80 px-2 text-[11px] font-medium text-foreground transition-colors hover:bg-accent"
-                >
-                  {activeFrameOption.swatch ? (
-                    <span
-                      aria-hidden="true"
-                      className="size-2.5 shrink-0 rounded-full border border-black/15 dark:border-white/20"
-                      style={{ backgroundColor: activeFrameOption.swatch }}
-                    />
-                  ) : (
-                    <Smartphone className="size-3 shrink-0 text-muted-foreground" />
+          {/* Compact 2-row stage & preview controls */}
+          <div className="flex w-full flex-col gap-1.5">
+            {/* Row 1: Stage Mode Switcher + Strip Wallpaper */}
+            <div className="flex w-full items-center justify-between gap-2">
+              <div className="inline-flex h-7 items-center rounded-md border border-border bg-muted/40 p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => handleChangeStageMode("strip")}
+                  className={cn(
+                    "inline-flex h-6 cursor-pointer items-center gap-1 rounded px-2 font-medium transition-colors",
+                    activeStageMode === "strip"
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground",
                   )}
-                  <span>{activeFrameOption.label}</span>
-                  <ShortcutKbd keys="V" />
-                  <ChevronDown className="size-3 shrink-0 text-muted-foreground" />
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="min-w-44">
-                  {IPHONE_FRAME_OPTIONS.map((opt) => {
-                    const isActive = opt.id === activeFrame;
-                    return (
-                      <DropdownMenuItem
-                        key={opt.id}
-                        onClick={() => handleSelectFrame(opt.id)}
-                        className="justify-between"
-                      >
-                        <span className="flex items-center gap-2">
-                          {opt.swatch ? (
-                            <span
-                              aria-hidden="true"
-                              className="size-3 shrink-0 rounded-full border border-black/15 dark:border-white/20"
-                              style={{ backgroundColor: opt.swatch }}
-                            />
-                          ) : (
-                            <Smartphone className="size-3 text-muted-foreground" />
-                          )}
-                          <span className="flex flex-col leading-tight">
-                            <span className="text-xs font-medium text-foreground">
-                              {opt.label}
-                            </span>
-                            <span className="text-[10px] text-muted-foreground">
-                              {opt.model}
+                  title="爆款切片舞台：黑底居中切片 + 6大动效族 + 梗图伴舞"
+                >
+                  <Film className="size-3" />
+                  <span>切片舞台</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleChangeStageMode("phone")}
+                  className={cn(
+                    "inline-flex h-6 cursor-pointer items-center gap-1 rounded px-2 font-medium transition-colors",
+                    activeStageMode === "phone"
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                  title="全屏原生微信聊天舞台"
+                >
+                  <Smartphone className="size-3" />
+                  <span>全屏微信</span>
+                </button>
+              </div>
+
+              {activeStageMode === "strip" && (
+                <Select
+                  value={script.stripWallpaper ?? "default"}
+                  items={[...STRIP_WALLPAPER_OPTIONS]}
+                  onValueChange={(val) => {
+                    if (val) {
+                      handleChangeStripWallpaper(val as StripWallpaperPreset);
+                    }
+                  }}
+                >
+                  <SelectTrigger
+                    size="sm"
+                    className="h-7 w-24 text-[11px]"
+                    aria-label="选择切片壁纸"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent align="end">
+                    {STRIP_WALLPAPER_OPTIONS.map((opt) => (
+                      <SelectItem key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+            </div>
+
+            {/* Row 2: Resolution / FPS + WeChat Theme + Phone Frame */}
+            <div className="flex w-full items-center justify-between gap-2 text-[11px] text-muted-foreground">
+              <span className="truncate font-mono-tabular">
+                {script.width}×{script.height} · {script.fps}fps · {script.durationSec}s
+              </span>
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={toggleWechatTheme}
+                  title={withShortcutTitle(
+                    "切换项目内微信聊天界面明暗主题（自动保存）",
+                    "T",
+                  )}
+                  aria-label="切换微信明暗主题"
+                  className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border bg-background/80 px-2 text-[11px] font-medium text-foreground transition-colors hover:bg-accent"
+                >
+                  {wechatTheme === "light" ? (
+                    <Sun className="size-3 shrink-0 text-amber-500" />
+                  ) : (
+                    <Moon className="size-3 shrink-0 text-muted-foreground" />
+                  )}
+                  <span>{wechatTheme === "light" ? "浅色" : "深色"}</span>
+                  <ShortcutKbd keys="T" />
+                </button>
+
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    aria-label="切换手机边框样式"
+                    title={withShortcutTitle("循环切换手机边框样式", "V")}
+                    className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-border bg-background/80 px-2 text-[11px] font-medium text-foreground transition-colors hover:bg-accent"
+                  >
+                    {activeFrameOption.swatch ? (
+                      <span
+                        aria-hidden="true"
+                        className="size-2.5 shrink-0 rounded-full border border-black/15 dark:border-white/20"
+                        style={{ backgroundColor: activeFrameOption.swatch }}
+                      />
+                    ) : (
+                      <Smartphone className="size-3 shrink-0 text-muted-foreground" />
+                    )}
+                    <span>{activeFrameOption.label}</span>
+                    <ShortcutKbd keys="V" />
+                    <ChevronDown className="size-3 shrink-0 text-muted-foreground" />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="min-w-44">
+                    {IPHONE_FRAME_OPTIONS.map((opt) => {
+                      const isActive = opt.id === activeFrame;
+                      return (
+                        <DropdownMenuItem
+                          key={opt.id}
+                          onClick={() => handleSelectFrame(opt.id)}
+                          className="justify-between"
+                        >
+                          <span className="flex items-center gap-2">
+                            {opt.swatch ? (
+                              <span
+                                aria-hidden="true"
+                                className="size-3 shrink-0 rounded-full border border-black/15 dark:border-white/20"
+                                style={{ backgroundColor: opt.swatch }}
+                              />
+                            ) : (
+                              <Smartphone className="size-3 text-muted-foreground" />
+                            )}
+                            <span className="flex flex-col leading-tight">
+                              <span className="text-xs font-medium text-foreground">
+                                {opt.label}
+                              </span>
+                              <span className="text-[10px] text-muted-foreground">
+                                {opt.model}
+                              </span>
                             </span>
                           </span>
-                        </span>
-                        {isActive && <Check className="size-3.5 text-foreground" />}
-                      </DropdownMenuItem>
-                    );
-                  })}
-                </DropdownMenuContent>
-              </DropdownMenu>
+                          {isActive && <Check className="size-3.5 text-foreground" />}
+                        </DropdownMenuItem>
+                      );
+                    })}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
             </div>
           </div>
 
@@ -1794,6 +1789,7 @@ export function EpisodeWorkspacePage() {
                 onUpdateMessageStripConfig={handleUpdateMessageStripConfig}
                 onChangeEffectType={handleChangeEffectType}
                 onChangeLyricStyle={handleChangeLyricStyle}
+                onOpenMemesLibrary={() => navigate("/memes")}
               />
             </TabsContent>
 
@@ -1892,13 +1888,6 @@ export function EpisodeWorkspacePage() {
         fps={fps}
         durationSec={script.durationSec}
         onSaveBeforeExport={handleSaveToDisk}
-      />
-
-      <MemeLibraryDialog
-        open={memeDialogOpen}
-        onOpenChange={setMemeDialogOpen}
-        memes={memes}
-        onMemesChange={setMemes}
       />
     </div>
   );

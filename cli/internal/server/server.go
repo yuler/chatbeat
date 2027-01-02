@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"chatbeat/cli/internal/model"
 	"chatbeat/cli/internal/store"
@@ -81,6 +82,7 @@ type Options struct {
 type Server struct {
 	store     *store.Store
 	renders   *RenderManager
+	events    *EventBroker
 	staticDir string
 	version   version.Info
 }
@@ -94,6 +96,7 @@ func New(opts Options) *Server {
 	return &Server{
 		store:     opts.Store,
 		renders:   NewRenderManager(),
+		events:    NewEventBroker(),
 		staticDir: opts.StaticDir,
 		version:   ver,
 	}
@@ -101,6 +104,9 @@ func New(opts Options) *Server {
 
 // Close releases background resources (such as the warm Remotion render worker).
 func (s *Server) Close() {
+	if s.events != nil {
+		s.events.Close()
+	}
 	if s.renders != nil {
 		s.renders.Close()
 	}
@@ -232,6 +238,11 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request) {
 			"version":     s.version.Version,
 			"versionInfo": s.version,
 		})
+		return
+	}
+
+	if method == http.MethodGet && urlPath == "/api/events" {
+		s.handleEventsSSE(w, r)
 		return
 	}
 
@@ -673,6 +684,23 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request) {
 				resp["activeAudioVersionId"] = state.ActiveAudioVersionID
 				resp["audioVersions"] = state.AudioVersions
 			}
+
+			if s.events != nil && av != nil {
+				epTitle := episodeSlug
+				if _, ep, _, err := s.store.GetEpisode(projectSlug + "/" + episodeSlug); err == nil && ep != nil && strings.TrimSpace(ep.Title) != "" {
+					epTitle = ep.Title
+				}
+				s.events.Publish(map[string]any{
+					"type":         "audio_version_added",
+					"projectSlug":  projectSlug,
+					"episodeSlug":  episodeSlug,
+					"episodeTitle": epTitle,
+					"audioVersion": av,
+					"activated":    activated,
+					"timestamp":    time.Now().UTC().Format(time.RFC3339),
+				})
+			}
+
 			writeJSON(w, http.StatusCreated, resp)
 			return
 		}

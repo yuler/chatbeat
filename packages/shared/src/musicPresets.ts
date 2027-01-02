@@ -1,6 +1,7 @@
 export interface MusicStylePreset {
   id: string;
   name: string;
+  shortName: string;
   bpm: number;
   summary: string;
   genreAndStyle: string;
@@ -9,10 +10,17 @@ export interface MusicStylePreset {
   moodAndMix: string;
 }
 
+export const DEFAULT_FEATURED_MUSIC_PRESET_IDS = [
+  "explosive-comedy-rock",
+  "dramatic-funk-roast",
+  "minimal-heavy-rap",
+] as const;
+
 export const MUSIC_STYLE_PRESETS: readonly MusicStylePreset[] = [
   {
     id: "explosive-comedy-rock",
     name: "爆裂摇滚 · 情绪过山车（爆款首选）",
+    shortName: "爆裂摇滚",
     bpm: 132,
     summary: "132 BPM · 抖音爆款聊天歌！主歌冷静吐槽→副歌嘶吼飙高音大反差",
     genreAndStyle:
@@ -27,6 +35,7 @@ export const MUSIC_STYLE_PRESETS: readonly MusicStylePreset[] = [
   {
     id: "dramatic-funk-roast",
     name: "魔性 Funk 吐槽 · 灵魂飙歌",
+    shortName: "魔性 Funk",
     bpm: 124,
     summary: "124 BPM · 闺蜜/情侣互怼神曲！律动贝斯+高能灵魂转音+突然停拍",
     genreAndStyle:
@@ -41,6 +50,7 @@ export const MUSIC_STYLE_PRESETS: readonly MusicStylePreset[] = [
   {
     id: "minimal-heavy-rap",
     name: "极简重拍 · 复合和声说唱",
+    shortName: "极简重拍说唱",
     bpm: 108,
     summary: "108 BPM · 极简重拍、无前奏、男声厚实说唱与复合和声",
     genreAndStyle:
@@ -55,6 +65,7 @@ export const MUSIC_STYLE_PRESETS: readonly MusicStylePreset[] = [
   {
     id: "pop-rap",
     name: "洗脑说唱 Pop-Rap",
+    shortName: "洗脑说唱",
     bpm: 120,
     summary: "120 BPM · 轻快弹跳 808、洗脑喜剧说唱",
     genreAndStyle:
@@ -69,6 +80,7 @@ export const MUSIC_STYLE_PRESETS: readonly MusicStylePreset[] = [
   {
     id: "funk-pop",
     name: "搞笑魔性 Funk-Pop",
+    shortName: "Funk-Pop",
     bpm: 128,
     summary: "128 BPM · 魔性迪斯科贝斯、高能搞笑副歌",
     genreAndStyle:
@@ -83,6 +95,7 @@ export const MUSIC_STYLE_PRESETS: readonly MusicStylePreset[] = [
   {
     id: "indie-electronic-rock",
     name: "燃向电子摇滚",
+    shortName: "电子摇滚",
     bpm: 135,
     summary: "135 BPM · 失真吉他与合成器、情绪层层炸裂",
     genreAndStyle:
@@ -97,6 +110,7 @@ export const MUSIC_STYLE_PRESETS: readonly MusicStylePreset[] = [
   {
     id: "guofeng-opera-contrast",
     name: "反差戏腔 / 抒情",
+    shortName: "反差戏腔",
     bpm: 110,
     summary: "110 BPM · 深情国风抒情瞬间反差戏腔",
     genreAndStyle:
@@ -146,6 +160,18 @@ export function findMusicStylePreset(idOrName?: string): MusicStylePreset | unde
   const target = idOrName.trim().toLowerCase();
   if (!target) return undefined;
   return MUSIC_STYLE_PRESETS.find(
-    (p) => p.id.toLowerCase() === target || p.name.toLowerCase() === target,
+    (p) =>
+      p.id.toLowerCase() === target ||
+      p.name.toLowerCase() === target ||
+      p.shortName.toLowerCase() === target,
   );
+}
+
+export function getMusicStyleShortName(idOrName?: string): string {
+  const raw = (idOrName ?? "").trim();
+  if (!raw) return "";
+  const preset = findMusicStylePreset(raw);
+  if (preset) return preset.shortName;
+  const primary = raw.split(/[·（(]/)[0]?.trim() ?? raw;
+  return primary.slice(0, 14) || raw.slice(0, 14);
 }

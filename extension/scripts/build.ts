@@ -122,6 +122,7 @@ async function buildOnce(versionMode: "dev" | "build"): Promise<boolean> {
   const entries = [
     { entry: resolve(srcDir, "background.ts"), name: "background.js" },
     { entry: resolve(srcDir, "content.ts"), name: "content.js" },
+    { entry: resolve(srcDir, "studioBridge.ts"), name: "studio-bridge.js" },
     { entry: resolve(srcDir, "popup.ts"), name: "popup.js" },
   ];
 

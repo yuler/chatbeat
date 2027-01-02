@@ -85,6 +85,26 @@ export interface MemeAsset {
   createdAt?: string;
 }
 
+export type MemeSearchSource = "fabiaoqing" | "bing";
+
+export interface MemeSearchResultItem {
+  id: string;
+  title: string;
+  imageUrl: string;
+  thumbUrl: string;
+  source: MemeSearchSource;
+}
+
+export interface AudioVersionAddedEvent {
+  type: "audio_version_added";
+  projectSlug: string;
+  episodeSlug: string;
+  episodeTitle?: string;
+  audioVersion: AudioVersion;
+  activated: boolean;
+  timestamp: string;
+}
+
 export type FeaturedSceneTransition =
   | "slide-left"
   | "notif-drop"

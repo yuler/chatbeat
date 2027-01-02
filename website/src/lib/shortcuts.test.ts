@@ -76,6 +76,6 @@ describe("shortcuts formatting & registry", () => {
     const ids = SHORTCUT_GROUPS.flatMap((g) => g.items.map((i) => i.id));
     expect(new Set(ids).size).toBe(ids.length);
 
-    expect(G_CHORD_ITEMS.map((i) => i.key)).toEqual(["P", "H", "C", "R", "E"]);
+    expect(G_CHORD_ITEMS.map((i) => i.key)).toEqual(["P", "H", "C", "M", "R", "E"]);
   });
 });

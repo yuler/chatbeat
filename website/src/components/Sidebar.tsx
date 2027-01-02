@@ -9,6 +9,7 @@ import {
   Copy,
   Film,
   FolderKanban,
+  ImagePlus,
   Keyboard,
   MoreHorizontal,
   Pencil,
@@ -17,6 +18,7 @@ import {
   Users,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { NotificationBellPanel } from "@/components/NotificationBellPanel";
 import { ProjectSwitcher } from "@/components/ProjectSwitcher";
 import { Button } from "@/components/ui/button";
 import {
@@ -35,6 +37,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { ShortcutKbd } from "@/components/ui/kbd";
+import type { StudioNotificationItem } from "@/hooks/useStudioNotifications";
 import {
   toggleShortcutHelpOpen,
   useShowKbdHints,
@@ -50,11 +53,19 @@ interface SidebarProps {
   activeEpisodeSlug: string | null;
   isLobbyActive: boolean;
   isGlobalCharactersActive: boolean;
+  isGlobalMemesActive: boolean;
   isCharactersActive: boolean;
   onSelectProject: (projectSlug: string) => void;
   onOpenLobby: () => void;
   onOpenGlobalCharacters: () => void;
+  onOpenGlobalMemes: () => void;
   onOpenCharacters: (projectSlug: string) => void;
+  notificationItems: StudioNotificationItem[];
+  notificationUnreadCount: number;
+  notificationActiveJobCount: number;
+  onSelectNotification: (item: StudioNotificationItem) => void;
+  onMarkAllNotificationsRead: () => void;
+  onClearNotifications: () => void;
   onSelectEpisode: (projectSlug: string, episodeSlug: string) => void;
   onOpenCreateProject: () => void;
   onOpenCreateEpisode: (
@@ -78,11 +89,19 @@ export function Sidebar({
   activeEpisodeSlug,
   isLobbyActive,
   isGlobalCharactersActive,
+  isGlobalMemesActive,
   isCharactersActive,
   onSelectProject,
   onOpenLobby,
   onOpenGlobalCharacters,
+  onOpenGlobalMemes,
   onOpenCharacters,
+  notificationItems,
+  notificationUnreadCount,
+  notificationActiveJobCount,
+  onSelectNotification,
+  onMarkAllNotificationsRead,
+  onClearNotifications,
   onSelectEpisode,
   onOpenCreateProject,
   onOpenCreateEpisode,
@@ -233,6 +252,7 @@ export function Sidebar({
                   const isActive =
                     !isLobbyActive &&
                     !isGlobalCharactersActive &&
+                    !isGlobalMemesActive &&
                     !isCharactersActive &&
                     activeEpisodeSlug === ep.slug;
                   return (
@@ -348,6 +368,31 @@ export function Sidebar({
           <span className="flex-1 text-left">全局角色库</span>
           <ShortcutKbd keys={["G", "C"]} />
         </button>
+
+        <button
+          type="button"
+          onClick={onOpenGlobalMemes}
+          title="全局梗图库 (G → M)"
+          className={cn(
+            "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs transition-colors",
+            isGlobalMemesActive
+              ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
+              : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground",
+          )}
+        >
+          <ImagePlus className="size-3.5 shrink-0" />
+          <span className="flex-1 text-left">全局梗图库</span>
+          <ShortcutKbd keys={["G", "M"]} />
+        </button>
+
+        <NotificationBellPanel
+          items={notificationItems}
+          unreadCount={notificationUnreadCount}
+          activeJobCount={notificationActiveJobCount}
+          onSelectItem={onSelectNotification}
+          onMarkAllRead={onMarkAllNotificationsRead}
+          onClear={onClearNotifications}
+        />
 
         <div className="flex items-center gap-1 pt-1">
           <button

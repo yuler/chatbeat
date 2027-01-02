@@ -252,6 +252,7 @@ export const G_CHORD_ITEMS: readonly GChordItem[] = [
   { key: "P", label: "切换项目" },
   { key: "H", label: "全部项目" },
   { key: "C", label: "全局角色库" },
+  { key: "M", label: "全局梗图库" },
   { key: "R", label: "项目角色", needsProject: true },
   { key: "E", label: "当前剧集", needsProject: true },
 ];
@@ -315,6 +316,12 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
         keys: ["G", "C"],
         separator: "then",
         desc: "跳转：全局角色库",
+      },
+      {
+        id: "go-memes",
+        keys: ["G", "M"],
+        separator: "then",
+        desc: "跳转：全局梗图库",
       },
       {
         id: "go-project-characters",

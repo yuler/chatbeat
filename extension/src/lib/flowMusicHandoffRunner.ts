@@ -492,7 +492,7 @@ export function startFlowMusicHandoffSession(
 
   async function uploadSingleTrack(
     track: DetectedAudioTrack,
-    meta: { styleName: string; bpm?: number; chatUrl: string },
+    meta: { styleName: string; styleShortName: string; bpm?: number; chatUrl: string },
   ): Promise<HandoffUploadTrackResponse> {
     if (track.requiresDownloadClick) {
       return {
@@ -510,9 +510,11 @@ export function startFlowMusicHandoffSession(
         type: "HANDOFF_UPLOAD_TRACK",
         projectSlug: payload.projectSlug,
         episodeSlug: payload.episodeSlug,
+        jobId: payload.jobId,
         apiUrl: resolvedApiUrl,
         track,
         styleName: meta.styleName,
+        styleShortName: meta.styleShortName,
         bpm: meta.bpm,
         chatUrl: meta.chatUrl,
       });
@@ -530,14 +532,51 @@ export function startFlowMusicHandoffSession(
       type: "HANDOFF_UPLOAD_TRACK",
       projectSlug: payload.projectSlug,
       episodeSlug: payload.episodeSlug,
+      jobId: payload.jobId,
       apiUrl: resolvedApiUrl,
       track,
       base64: fetched.base64,
       mimeType: fetched.mimeType,
       filename: fetched.filename,
       styleName: meta.styleName,
+      styleShortName: meta.styleShortName,
       bpm: meta.bpm,
       chatUrl: meta.chatUrl,
+    });
+  }
+
+  function reportJobStatus(
+    status: "running" | "success" | "error",
+    meta: {
+      episodeTitle: string;
+      styleName: string;
+      styleShortName: string;
+      uploadedCount?: number;
+      uploadedLabels?: string[];
+      uploadedVersionIds?: string[];
+      error?: string;
+    },
+  ): void {
+    const jobId =
+      payload.jobId || `${payload.projectSlug}/${payload.episodeSlug}`;
+    void sendBg({
+      type: "HANDOFF_REPORT_JOB_STATUS",
+      event: {
+        jobId,
+        projectSlug: payload.projectSlug,
+        episodeSlug: payload.episodeSlug,
+        episodeTitle: meta.episodeTitle,
+        styleName: meta.styleName,
+        styleShortName: meta.styleShortName,
+        status,
+        uploadedCount: meta.uploadedCount,
+        uploadedLabels: meta.uploadedLabels,
+        uploadedVersionIds: meta.uploadedVersionIds,
+        error: meta.error,
+        timestamp: new Date().toISOString(),
+      },
+    }).catch(() => {
+      // Ignore reporting errors
     });
   }
 
@@ -548,9 +587,13 @@ export function startFlowMusicHandoffSession(
     const signal = ctrl.signal;
 
     let displayLabel = episodeRef;
+    let episodeTitle = payload.episodeSlug;
+    let styleName = "";
+    let styleShortName = "";
+    let shouldAutoClose = payload.autoClose;
 
     try {
-      // 1. Load episode prompt from local ChatBeat API via background worker
+      // 1. Load episode prompt from local ChatBeat API or session job store via background worker
       hud.render({
         variant: "running",
         subtitle: displayLabel,
@@ -562,12 +605,19 @@ export function startFlowMusicHandoffSession(
         type: "HANDOFF_LOAD_EPISODE",
         projectSlug: payload.projectSlug,
         episodeSlug: payload.episodeSlug,
+        jobId: payload.jobId,
         apiUrl: payload.apiUrl,
         webUrl: payload.webUrl,
       });
       if (signal.aborted) return;
 
       if (!loaded.ok) {
+        reportJobStatus("error", {
+          episodeTitle,
+          styleName,
+          styleShortName,
+          error: loaded.error,
+        });
         hud.render({
           variant: "error",
           subtitle: displayLabel,
@@ -579,11 +629,23 @@ export function startFlowMusicHandoffSession(
         return;
       }
 
-      displayLabel = `${loaded.title} (${payload.episodeSlug})`;
+      episodeTitle = loaded.title || payload.episodeSlug;
+      styleName = loaded.styleName || "";
+      styleShortName = loaded.styleShortName || loaded.styleName || "";
+      shouldAutoClose = payload.autoClose || Boolean(loaded.autoClose);
+      displayLabel = styleShortName
+        ? `${episodeTitle} · ${styleShortName}`
+        : `${episodeTitle} (${payload.episodeSlug})`;
       resolvedWebUrl = loaded.webUrl || resolvedWebUrl;
       resolvedApiUrl = loaded.apiUrl || resolvedApiUrl;
 
-      // 2. Wait for Flow Music composer editor to mount (up to 15s)
+      reportJobStatus("running", {
+        episodeTitle,
+        styleName,
+        styleShortName,
+      });
+
+      // 2. Wait for Flow Music composer editor to mount (up to 25s for background tabs)
       hud.render({
         variant: "running",
         subtitle: displayLabel,
@@ -593,19 +655,26 @@ export function startFlowMusicHandoffSession(
 
       const editorReady = await waitForFlowMusicEditor(
         document,
-        deps.editorTimeoutMs ?? 15_000,
+        deps.editorTimeoutMs ?? 25_000,
         signal,
       );
       if (signal.aborted || (!editorReady.found && editorReady.aborted)) return;
 
       if (!editorReady.found) {
+        const msg = editorReady.looksLoggedOut
+          ? "检测到当前未登录 Flow Music，请先登录后点击「重试」。"
+          : "等待 Flow Music 输入框超时，请确认页面已加载且已登录。";
+        reportJobStatus("error", {
+          episodeTitle,
+          styleName,
+          styleShortName,
+          error: msg,
+        });
         hud.render({
           variant: "error",
           subtitle: displayLabel,
-          message: editorReady.looksLoggedOut
-            ? "检测到当前未登录 Flow Music，请先登录后点击「重试」。"
-            : "等待 Flow Music 输入框超时（15 秒），请确认页面已加载且已登录。",
-          detail: "完整提示词已复制到剪贴板，随时可直接 Cmd+V 粘贴。",
+          message: msg,
+          detail: "已保留此标签页方便手动处理；完整提示词也已复制到剪贴板。",
           showRetry: true,
           showOpenStudio: true,
         });
@@ -628,11 +697,18 @@ export function startFlowMusicHandoffSession(
         loaded.promptText,
       );
       if (!injected.ok) {
+        const msg = injected.error || "自动填入提示词失败。";
+        reportJobStatus("error", {
+          episodeTitle,
+          styleName,
+          styleShortName,
+          error: msg,
+        });
         hud.render({
           variant: "error",
           subtitle: displayLabel,
-          message: injected.error || "自动填入提示词失败。",
-          detail: "完整提示词已复制到剪贴板，可直接手动粘贴或点击重试。",
+          message: msg,
+          detail: "已保留此标签页方便手动处理，也可点击重试。",
           showRetry: true,
           showOpenStudio: true,
         });
@@ -661,10 +737,17 @@ export function startFlowMusicHandoffSession(
 
       const submitted = submitFlowMusicComposer(document);
       if (!submitted.ok) {
+        const msg = submitted.error || "自动发送失败，请手动点击发送按钮。";
+        reportJobStatus("error", {
+          episodeTitle,
+          styleName,
+          styleShortName,
+          error: msg,
+        });
         hud.render({
           variant: "error",
           subtitle: displayLabel,
-          message: submitted.error || "自动发送失败，请手动点击发送按钮。",
+          message: msg,
           showRetry: true,
           showOpenStudio: true,
         });
@@ -679,7 +762,9 @@ export function startFlowMusicHandoffSession(
           variant: "running",
           subtitle: displayLabel,
           message: `等待 Flow Music 生成音频（${secs}s）...`,
-          detail: "通常需要 30~90 秒，生成完成后将自动回填到 ChatBeat。",
+          detail: shouldAutoClose
+            ? "通常需要 30~90 秒，生成并回填成功后将自动关闭此标签页。"
+            : "通常需要 30~90 秒，生成完成后将自动回填到 ChatBeat。",
           showAbort: true,
         });
       };
@@ -699,11 +784,18 @@ export function startFlowMusicHandoffSession(
       if (signal.aborted || waitRes.aborted) return;
 
       if (!waitRes.ok || waitRes.tracks.length === 0) {
+        const msg = waitRes.error || "未检测到新生成的音频。";
+        reportJobStatus("error", {
+          episodeTitle,
+          styleName,
+          styleShortName,
+          error: msg,
+        });
         hud.render({
           variant: "error",
           subtitle: displayLabel,
-          message: waitRes.error || "未检测到新生成的音频。",
-          detail: "如果页面已经生成出音频，可打开扩展侧边栏一键抓取回填。",
+          message: msg,
+          detail: "已保留此标签页；若页面已出音频，可打开扩展侧边栏一键抓取回填。",
           showRetry: true,
           showOpenStudio: true,
         });
@@ -712,6 +804,7 @@ export function startFlowMusicHandoffSession(
 
       // 6. Upload generated tracks back to ChatBeat
       const uploadedLabels: string[] = [];
+      const uploadedVersionIds: string[] = [];
       let anyActivated = false;
       let lastUploadError = "";
 
@@ -726,12 +819,14 @@ export function startFlowMusicHandoffSession(
         });
 
         const res = await uploadSingleTrack(track, {
-          styleName: loaded.styleName,
+          styleName,
+          styleShortName,
           bpm: loaded.bpm,
           chatUrl: waitRes.chatUrl || window.location.href,
         });
         if (res.ok) {
           uploadedLabels.push(res.audioVersion.label);
+          uploadedVersionIds.push(res.audioVersion.id);
           if (res.activated) anyActivated = true;
         } else {
           lastUploadError = res.error;
@@ -739,14 +834,46 @@ export function startFlowMusicHandoffSession(
       }
 
       if (uploadedLabels.length === 0) {
+        const msg = lastUploadError || "检测到音频但回填失败。";
+        reportJobStatus("error", {
+          episodeTitle,
+          styleName,
+          styleShortName,
+          error: msg,
+        });
         hud.render({
           variant: "error",
           subtitle: displayLabel,
-          message: lastUploadError || "检测到音频但回填失败。",
+          message: msg,
           detail: "请确认本地 ChatBeat 服务正在运行，然后点击重试或在侧边栏回填。",
           showRetry: true,
           showOpenStudio: true,
         });
+        return;
+      }
+
+      reportJobStatus("success", {
+        episodeTitle,
+        styleName,
+        styleShortName,
+        uploadedCount: uploadedLabels.length,
+        uploadedLabels,
+        uploadedVersionIds,
+      });
+
+      if (shouldAutoClose) {
+        hud.render({
+          variant: "success",
+          subtitle: displayLabel,
+          message: `已回填 ${uploadedLabels.length} 首配乐（${uploadedLabels.join("、")}）`,
+          detail: "回传成功，1.5 秒后自动关闭此标签页...",
+          showOpenStudio: true,
+        });
+        if (await sleep(1500, signal)) {
+          void sendBg({ type: "HANDOFF_CLOSE_SELF_TAB" }).catch(() => {
+            // Ignore close failure
+          });
+        }
         return;
       }
 
@@ -762,11 +889,18 @@ export function startFlowMusicHandoffSession(
     } catch (err) {
       stopElapsedTimer();
       if (signal.aborted) return;
+      const msg = `自动流程发生异常：${err instanceof Error ? err.message : String(err)}`;
+      reportJobStatus("error", {
+        episodeTitle,
+        styleName,
+        styleShortName,
+        error: msg,
+      });
       hud.render({
         variant: "error",
         subtitle: displayLabel,
-        message: `自动流程发生异常：${err instanceof Error ? err.message : String(err)}`,
-        detail: "完整提示词已复制到剪贴板，可点击重试或手动粘贴。",
+        message: msg,
+        detail: "已保留此标签页，可点击重试或手动操作。",
         showRetry: true,
         showOpenStudio: true,
       });

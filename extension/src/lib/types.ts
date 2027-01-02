@@ -1,4 +1,10 @@
-import type { AudioVersion, EpisodeScript, MusicPromptConfig } from "@chatbeat/shared";
+import type {
+  AudioVersion,
+  EpisodeScript,
+  FlowMusicBatchJobItem,
+  FlowMusicJobStatusEvent,
+  MusicPromptConfig,
+} from "@chatbeat/shared";
 
 export interface EpisodeSummaryItem {
   projectSlug: string;
@@ -114,6 +120,7 @@ export type BackgroundHandoffMessage =
       type: "HANDOFF_LOAD_EPISODE";
       projectSlug: string;
       episodeSlug: string;
+      jobId?: string;
       apiUrl?: string;
       webUrl?: string;
     }
@@ -121,12 +128,14 @@ export type BackgroundHandoffMessage =
       type: "HANDOFF_UPLOAD_TRACK";
       projectSlug: string;
       episodeSlug: string;
+      jobId?: string;
       apiUrl?: string;
       track: DetectedAudioTrack;
       base64?: string;
       mimeType?: string;
       filename?: string;
       styleName?: string;
+      styleShortName?: string;
       bpm?: number;
       chatUrl?: string;
     }
@@ -135,6 +144,25 @@ export type BackgroundHandoffMessage =
       projectSlug: string;
       episodeSlug: string;
       webUrl?: string;
+    }
+  | {
+      type: "HANDOFF_CLOSE_SELF_TAB";
+    }
+  | {
+      type: "HANDOFF_REPORT_JOB_STATUS";
+      event: FlowMusicJobStatusEvent;
+    }
+  | {
+      type: "STUDIO_PING";
+    }
+  | {
+      type: "STUDIO_LAUNCH_JOBS";
+      jobs: FlowMusicBatchJobItem[];
+      staggerMs?: number;
+    }
+  | {
+      type: "STUDIO_FOCUS_TAB";
+      tabId: number;
     };
 
 export type HandoffLoadEpisodeResponse =
@@ -143,9 +171,11 @@ export type HandoffLoadEpisodeResponse =
       title: string;
       promptText: string;
       styleName: string;
+      styleShortName: string;
       bpm?: number;
       webUrl: string;
       apiUrl: string;
+      autoClose?: boolean;
     }
   | {
       ok: false;

@@ -8,6 +8,7 @@ import {
 } from "@/layouts/WorkspaceLayout";
 import { CharactersLibraryPage } from "@/routes/CharactersLibraryPage";
 import { EpisodeWorkspacePage } from "@/routes/EpisodeWorkspacePage";
+import { MemesLibraryPage } from "@/routes/MemesLibraryPage";
 import { ProjectCharactersPage } from "@/routes/ProjectCharactersPage";
 import { ProjectEmptyPage } from "@/routes/ProjectEmptyPage";
 import { ProjectsLobbyPage } from "@/routes/ProjectsLobbyPage";
@@ -71,6 +72,7 @@ export function App() {
           <Route index element={<HomeRedirect />} />
           <Route path="/projects" element={<ProjectsLobbyPage />} />
           <Route path="/characters" element={<CharactersLibraryPage />} />
+          <Route path="/memes" element={<MemesLibraryPage />} />
           <Route path="/projects/:projectSlug" element={<ProjectEmptyPage />} />
           <Route
             path="/projects/:projectSlug/characters"

@@ -1,13 +1,23 @@
 import {
   buildFlowMusicHandoffUrl,
+  buildPromptFromStylePreset,
+  composeMusicGenerationPrompt,
+  DEFAULT_FEATURED_MUSIC_PRESET_IDS,
+  findMusicStylePreset,
+  getMusicStyleShortName,
   getSortedScenes,
+  MUSIC_STYLE_PRESETS,
   type AudioVersion,
   type ChatMessage,
   type EpisodeScript,
+  type FlowMusicBatchJobItem,
   type MusicPromptConfig,
+  type MusicStylePreset,
 } from "@chatbeat/shared";
 import {
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   ExternalLink,
   Loader2,
@@ -17,6 +27,7 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Sparkles,
   Trash2,
   Upload,
   VolumeX,
@@ -28,12 +39,19 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ShortcutKbd } from "@/components/ui/kbd";
 import { useHotkeys } from "@/hooks/useHotkeys";
+import { episodeKeyOf } from "@/hooks/useStudioNotifications";
+import { useWorkspaceContext } from "@/layouts/WorkspaceLayout";
 import { api } from "@/lib/api";
+import {
+  launchFlowMusicJobsViaExtension,
+  pingChatBeatExtension,
+} from "@/lib/extensionBridge";
 import { withShortcutTitle } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 
 const BACKFILL_POLL_INTERVAL_MS = 5_000;
 const BACKFILL_POLL_DURATION_MS = 180_000;
+const SELECTED_SLOTS_STORAGE_KEY = "chatbeat:musicStyleSelectedSlots:v1";
 
 export function GoogleFlowMusicLogo({ className }: { className?: string }) {
   return (
@@ -57,6 +75,108 @@ interface MusicPromptPanelProps {
   onPauseVideo: () => void;
   active?: boolean;
   auditionSpaceHandlerRef?: React.MutableRefObject<(() => boolean) | null>;
+}
+
+interface StyleCardItem {
+  slotIndex: number;
+  /** "custom" when carrying the episode's own custom prompt, or a MusicStylePreset.id */
+  presetId: string;
+  name: string;
+  shortName: string;
+  bpm?: number;
+  prompt: string;
+  isEpisodeCustom?: boolean;
+}
+
+function readSavedSelectedSlots(): number[] {
+  try {
+    const raw = localStorage.getItem(SELECTED_SLOTS_STORAGE_KEY);
+    if (!raw) return [0];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [0];
+    const valid = Array.from(
+      new Set(
+        parsed
+          .map((n) => Number(n))
+          .filter((n) => Number.isInteger(n) && n >= 0 && n <= 2),
+      ),
+    ).sort((a, b) => a - b);
+    return valid.length > 0 ? valid : [0];
+  } catch {
+    return [0];
+  }
+}
+
+function persistSelectedSlots(indices: number[]): void {
+  try {
+    localStorage.setItem(SELECTED_SLOTS_STORAGE_KEY, JSON.stringify(indices));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function buildInitialStyleCards(script: EpisodeScript): StyleCardItem[] {
+  const durationSec = script.durationSec || 75;
+  const featuredPresets = DEFAULT_FEATURED_MUSIC_PRESET_IDS.map((id) =>
+    MUSIC_STYLE_PRESETS.find((p) => p.id === id),
+  ).filter((p): p is MusicStylePreset => Boolean(p));
+
+  const existingPrompt = script.musicPrompt?.prompt?.trim() ?? "";
+  const existingStyle = script.musicPrompt?.style?.trim() ?? "";
+  const existingBpm = script.musicPrompt?.bpm;
+
+  if (!existingPrompt) {
+    return featuredPresets.slice(0, 3).map((preset, idx) => ({
+      slotIndex: idx,
+      presetId: preset.id,
+      name: preset.name,
+      shortName: preset.shortName,
+      bpm: preset.bpm,
+      prompt: buildPromptFromStylePreset(preset, durationSec),
+    }));
+  }
+
+  const matchedPreset = findMusicStylePreset(existingStyle);
+  const firstCard: StyleCardItem = matchedPreset
+    ? {
+        slotIndex: 0,
+        presetId: matchedPreset.id,
+        name: matchedPreset.name,
+        shortName: matchedPreset.shortName,
+        bpm: existingBpm ?? matchedPreset.bpm,
+        prompt: existingPrompt,
+      }
+    : {
+        slotIndex: 0,
+        presetId: "custom",
+        name: existingStyle || "本集定制风格",
+        shortName: getMusicStyleShortName(existingStyle) || "本集定制",
+        bpm: existingBpm,
+        prompt: existingPrompt,
+        isEpisodeCustom: true,
+      };
+
+  const remainingPresets = [
+    ...featuredPresets,
+    ...MUSIC_STYLE_PRESETS.filter(
+      (p) => !featuredPresets.some((f) => f.id === p.id),
+    ),
+  ].filter((p) => p.id !== firstCard.presetId);
+
+  const cards: StyleCardItem[] = [firstCard];
+  for (let i = 0; i < 2; i++) {
+    const preset = remainingPresets[i];
+    if (!preset) break;
+    cards.push({
+      slotIndex: i + 1,
+      presetId: preset.id,
+      name: preset.name,
+      shortName: preset.shortName,
+      bpm: preset.bpm,
+      prompt: buildPromptFromStylePreset(preset, durationSec),
+    });
+  }
+  return cards;
 }
 
 function formatMinuteSec(sec: number): string {
@@ -85,9 +205,10 @@ function probeAudioDuration(file: File): Promise<number | undefined> {
     const timer = window.setTimeout(() => finish(undefined), 5000);
     audio.preload = "metadata";
     audio.onloadedmetadata = () => {
-      const dur = Number.isFinite(audio.duration) && audio.duration > 0
-        ? Math.round(audio.duration * 10) / 10
-        : undefined;
+      const dur =
+        Number.isFinite(audio.duration) && audio.duration > 0
+          ? Math.round(audio.duration * 10) / 10
+          : undefined;
       finish(dur);
     };
     audio.onerror = () => finish(undefined);
@@ -263,8 +384,21 @@ export function MusicPromptPanel({
   active = true,
   auditionSpaceHandlerRef,
 }: MusicPromptPanelProps) {
-  const [copiedAll, setCopiedAll] = useState(false);
+  const { notifications } = useWorkspaceContext();
+
+  const [copiedCardIdx, setCopiedCardIdx] = useState<number | null>(null);
   const [copiedLyrics, setCopiedLyrics] = useState(false);
+
+  // 3-style cards state
+  const [styleCards, setStyleCards] = useState<StyleCardItem[]>(() =>
+    buildInitialStyleCards(script),
+  );
+  const [selectedSlots, setSelectedSlots] = useState<number[]>(() =>
+    readSavedSelectedSlots(),
+  );
+  const [expandedSlot, setExpandedSlot] = useState<number | null>(null);
+  const [launchingJobs, setLaunchingJobs] = useState(false);
+  const [extConnected, setExtConnected] = useState<boolean | null>(null);
 
   // Audio upload & version management state
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -280,6 +414,28 @@ export function MusicPromptPanel({
   const pollDeadlineRef = useRef<number>(0);
   const scriptRef = useRef(script);
   scriptRef.current = script;
+
+  // Rebuild style cards when switching episode
+  const episodeKey = episodeKeyOf(projectSlug, episodeSlug);
+  const lastEpisodeKeyRef = useRef(episodeKey);
+  useEffect(() => {
+    if (lastEpisodeKeyRef.current !== episodeKey) {
+      lastEpisodeKeyRef.current = episodeKey;
+      setStyleCards(buildInitialStyleCards(scriptRef.current));
+      setExpandedSlot(null);
+    }
+  }, [episodeKey]);
+
+  // Probe ChatBeat extension availability once
+  useEffect(() => {
+    let alive = true;
+    void pingChatBeatExtension(600).then((res) => {
+      if (alive) setExtConnected(res.installed);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const stopBackfillPolling = useCallback(() => {
     if (pollTimerRef.current !== null) {
@@ -305,6 +461,11 @@ export function MusicPromptPanel({
     () => [...(script.audioVersions ?? [])].sort((a, b) => a.version - b.version),
     [script.audioVersions],
   );
+
+  const newVersionIdSet = useMemo(() => {
+    const ids = notifications.newVersionIdsByEpisode[episodeKey] ?? [];
+    return new Set(ids);
+  }, [notifications.newVersionIdsByEpisode, episodeKey]);
 
   const activeVersionId = useMemo(() => {
     if (!script.audio) return null;
@@ -354,8 +515,9 @@ export function MusicPromptPanel({
               : {}),
           });
           if (addedVersions.length > 0) {
-            stopBackfillPolling();
-            setSyncNotice(`检测到 ${addedVersions.length} 首新回填配乐，已平滑合并到版本列表`);
+            setSyncNotice(
+              `检测到 ${addedVersions.length} 首新回填配乐（${addedVersions.map((v) => v.label).join("、")}），已加入版本列表`,
+            );
           } else if (!silent) {
             setSyncNotice("配乐版本列表已同步为最新状态");
           }
@@ -374,8 +536,17 @@ export function MusicPromptPanel({
         if (!silent) setRefreshingAudio(false);
       }
     },
-    [projectSlug, episodeSlug, onChangeScript, stopBackfillPolling],
+    [projectSlug, episodeSlug, onChangeScript],
   );
+
+  // Instant refresh when SSE broadcasts a new audio version for this episode
+  useEffect(() => {
+    return notifications.subscribeAudioVersionAdded((ev) => {
+      if (ev.projectSlug === projectSlug && ev.episodeSlug === episodeSlug) {
+        void handleRefreshAudioVersions(true);
+      }
+    });
+  }, [notifications, projectSlug, episodeSlug, handleRefreshAudioVersions]);
 
   const startBackfillPolling = useCallback(() => {
     stopBackfillPolling();
@@ -390,7 +561,7 @@ export function MusicPromptPanel({
     }, BACKFILL_POLL_INTERVAL_MS);
   }, [handleRefreshAudioVersions, stopBackfillPolling]);
 
-  // Auto-refresh audio versions when user returns to this browser tab (e.g. after extension ingest)
+  // Auto-refresh audio versions when user returns to this browser tab
   useEffect(() => {
     const onFocus = () => {
       void handleRefreshAudioVersions(true);
@@ -457,6 +628,8 @@ export function MusicPromptPanel({
   };
 
   const handleToggleAudition = (version: AudioVersion) => {
+    notifications.clearNewVersionsForEpisode(projectSlug, episodeSlug, version.id);
+
     if (auditionId === version.id && auditionAudioRef.current) {
       if (auditionPlaying) {
         auditionAudioRef.current.pause();
@@ -470,7 +643,6 @@ export function MusicPromptPanel({
       return;
     }
 
-    // Start playing a new version standalone
     onPauseVideo();
     if (auditionAudioRef.current) {
       auditionAudioRef.current.pause();
@@ -533,21 +705,110 @@ export function MusicPromptPanel({
     [activeLyricsText],
   );
 
-  const activeBpm = currentConfig.bpm;
-  const activeStyle = currentConfig.style;
-
-  const fullCombinedPrompt = useMemo(() => {
-    const stylePart = currentConfig.prompt.trim();
-    const lyricsPart = activeLyricsText.trim();
-    if (!lyricsPart) return stylePart;
-    return `${stylePart}\n\nLyrics:\n${lyricsPart}`;
-  }, [currentConfig.prompt, activeLyricsText]);
+  const primarySelectedCard = useMemo(() => {
+    const firstIdx = selectedSlots[0] ?? 0;
+    return styleCards[firstIdx] ?? styleCards[0];
+  }, [selectedSlots, styleCards]);
 
   const updateMusicPrompt = (nextConfig: MusicPromptConfig) => {
     onChangeScript({
       ...script,
       musicPrompt: nextConfig,
     });
+  };
+
+  const toggleSlotSelected = (slotIndex: number) => {
+    setSelectedSlots((prev) => {
+      const has = prev.includes(slotIndex);
+      const next = has
+        ? prev.filter((i) => i !== slotIndex)
+        : [...prev, slotIndex].sort((a, b) => a - b);
+      if (next.length > 0) {
+        persistSelectedSlots(next);
+      }
+      return next;
+    });
+  };
+
+  const handleSelectAllOrSingle = () => {
+    const next =
+      selectedSlots.length >= styleCards.length
+        ? [0]
+        : styleCards.map((_, i) => i);
+    setSelectedSlots(next);
+    persistSelectedSlots(next);
+  };
+
+  const handleChangeCardPreset = (slotIndex: number, nextPresetId: string) => {
+    const durationSec = script.durationSec || 75;
+    setStyleCards((prev) =>
+      prev.map((card, idx) => {
+        if (idx !== slotIndex) return card;
+        if (nextPresetId === "custom") {
+          const origStyle = script.musicPrompt?.style?.trim() || "本集定制风格";
+          return {
+            ...card,
+            presetId: "custom",
+            name: origStyle,
+            shortName: getMusicStyleShortName(origStyle) || "本集定制",
+            bpm: script.musicPrompt?.bpm,
+            prompt: script.musicPrompt?.prompt || card.prompt,
+            isEpisodeCustom: true,
+          };
+        }
+        const preset = MUSIC_STYLE_PRESETS.find((p) => p.id === nextPresetId);
+        if (!preset) return card;
+        const nextPrompt = buildPromptFromStylePreset(preset, durationSec);
+        if (slotIndex === 0) {
+          updateMusicPrompt({
+            ...currentConfig,
+            bpm: preset.bpm,
+            style: preset.name,
+            prompt: nextPrompt,
+            lyrics: activeLyricsText,
+          });
+        }
+        return {
+          ...card,
+          presetId: preset.id,
+          name: preset.name,
+          shortName: preset.shortName,
+          bpm: preset.bpm,
+          prompt: nextPrompt,
+          isEpisodeCustom: false,
+        };
+      }),
+    );
+  };
+
+  const handleEditCardPrompt = (slotIndex: number, nextPrompt: string) => {
+    setStyleCards((prev) =>
+      prev.map((card, idx) =>
+        idx === slotIndex ? { ...card, prompt: nextPrompt } : card,
+      ),
+    );
+    if (slotIndex === 0) {
+      const card0 = styleCards[0];
+      updateMusicPrompt({
+        ...currentConfig,
+        bpm: card0?.bpm ?? currentConfig.bpm,
+        style: card0?.name ?? currentConfig.style,
+        prompt: nextPrompt,
+        lyrics: activeLyricsText,
+      });
+    }
+  };
+
+  const handleCopyCard = async (slotIndex: number) => {
+    const card = styleCards[slotIndex];
+    if (!card) return;
+    const full = composeMusicGenerationPrompt(card.prompt, activeLyricsText);
+    if (!full) return;
+    await copyTextToClipboard(full);
+    setCopiedCardIdx(slotIndex);
+    window.setTimeout(() => {
+      setCopiedCardIdx((cur) => (cur === slotIndex ? null : cur));
+    }, 1800);
   };
 
   const handleUploadFiles = async (fileList: FileList | File[]) => {
@@ -573,14 +834,15 @@ export function MusicPromptPanel({
         ]);
 
         const shortId = Math.random().toString(36).slice(2, 8);
+        const styleShort = primarySelectedCard?.shortName;
         added.push({
           id: `v${versionNum}-${shortId}`,
           version: versionNum,
-          label: `V${versionNum}`,
+          label: styleShort ? `V${versionNum} · ${styleShort}` : `V${versionNum}`,
           src: uploaded.src,
           filename: uploaded.filename,
-          style: activeStyle,
-          bpm: activeBpm,
+          style: styleShort || primarySelectedCard?.name,
+          bpm: primarySelectedCard?.bpm,
           durationSec,
           createdAt: new Date().toISOString(),
         });
@@ -613,6 +875,7 @@ export function MusicPromptPanel({
   };
 
   const handleSelectVersion = async (version: AudioVersion) => {
+    notifications.clearNewVersionsForEpisode(projectSlug, episodeSlug, version.id);
     if (activeVersionId === version.id && script.audio === version.src) return;
     if (auditionPlaying) {
       stopAudition();
@@ -683,6 +946,7 @@ export function MusicPromptPanel({
         stopAudition();
       }
       await api.episodes.deleteAudio(projectSlug, episodeSlug, version.src);
+      notifications.clearNewVersionsForEpisode(projectSlug, episodeSlug, version.id);
 
       const remaining = (script.audioVersions ?? []).filter(
         (v) => v.id !== version.id,
@@ -713,55 +977,86 @@ export function MusicPromptPanel({
     }
   };
 
-  const handleCopyAll = async () => {
-    await copyTextToClipboard(fullCombinedPrompt);
-    setCopiedAll(true);
-    window.setTimeout(() => setCopiedAll(false), 1800);
-  };
+  const handleGenerateSelectedStyles = async () => {
+    const chosenCards = selectedSlots
+      .map((idx) => styleCards[idx])
+      .filter((c): c is StyleCardItem => Boolean(c));
 
-  const handleOpenFlowMusic = () => {
-    const handoffUrl = buildFlowMusicHandoffUrl({
-      projectSlug,
-      episodeSlug,
-      webUrl: window.location.origin,
-      autoRun: true,
-    });
-
-    if (fullCombinedPrompt) {
-      void copyTextToClipboard(fullCombinedPrompt);
-      setCopiedAll(true);
-      window.setTimeout(() => setCopiedAll(false), 1800);
+    if (chosenCards.length === 0) {
+      setUploadError("请至少勾选 1 种音乐风格");
+      return;
     }
 
-    // Open blank tab synchronously inside the click gesture so popup blockers never trigger.
-    const popup = window.open("about:blank", "_blank");
-    if (popup) {
-      popup.opener = null;
+    setLaunchingJobs(true);
+    setUploadError(null);
+
+    const primary = chosenCards[0];
+    const primaryFull = composeMusicGenerationPrompt(
+      primary.prompt,
+      activeLyricsText,
+    );
+    if (primaryFull) {
+      void copyTextToClipboard(primaryFull);
     }
 
-    startBackfillPolling();
-    setSyncNotice("已打开 Flow Music 新建会话，正在等待扩展自动生成并回填配乐...");
-
+    // Best-effort persist primary style & lyrics to episode
     const configToPersist: MusicPromptConfig = {
       ...currentConfig,
-      bpm: activeBpm,
-      style: activeStyle,
-      prompt: currentConfig.prompt,
+      bpm: primary.bpm,
+      style: primary.name,
+      prompt: primary.prompt,
       lyrics: activeLyricsText,
     };
-
     void api.episodes
       .patchMusicPrompt(projectSlug, episodeSlug, configToPersist)
       .catch(() => {
-        // Best-effort save before handoff; clipboard fallback is already populated.
-      })
-      .finally(() => {
-        if (popup && !popup.closed) {
-          popup.location.href = handoffUrl;
-        } else {
-          window.open(handoffUrl, "_blank", "noopener,noreferrer");
-        }
+        // Best-effort save
       });
+
+    const jobs: FlowMusicBatchJobItem[] = chosenCards.map((card, idx) => ({
+      jobId: `job-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+      projectSlug,
+      episodeSlug,
+      episodeTitle: script.title || episodeSlug,
+      styleId: card.presetId,
+      styleName: card.name,
+      styleShortName: card.shortName,
+      bpm: card.bpm,
+      promptText: composeMusicGenerationPrompt(card.prompt, activeLyricsText),
+      webUrl: window.location.origin,
+      autoClose: true,
+    }));
+
+    try {
+      const res = await launchFlowMusicJobsViaExtension(jobs, 2500);
+      if (res.ok) {
+        setExtConnected(true);
+        notifications.registerOptimisticJobs(jobs);
+        setSyncNotice(
+          `已在后台错峰开启 ${res.launchedCount} 个 Flow Music 标签页（${chosenCards.map((c) => c.shortName).join("、")}），完成后自动回传、关闭标签页并通知你`,
+        );
+        return;
+      }
+
+      // Extension missing or not reloaded -> graceful single-tab fallback
+      setExtConnected(false);
+      const handoffUrl = buildFlowMusicHandoffUrl({
+        projectSlug,
+        episodeSlug,
+        webUrl: window.location.origin,
+        autoRun: true,
+        autoClose: true,
+      });
+      window.open(handoffUrl, "_blank", "noopener,noreferrer");
+      startBackfillPolling();
+      setSyncNotice(
+        chosenCards.length > 1
+          ? `未检测到新版 ChatBeat 扩展（请先加载或在 chrome://extensions 刷新扩展），已降级仅单开「${primary.shortName}」1 个标签页`
+          : `未检测到新版扩展桥接，已在新标签页打开「${primary.shortName}」并复制完整提示词`,
+      );
+    } finally {
+      setLaunchingJobs(false);
+    }
   };
 
   const handleCopyLyrics = async () => {
@@ -774,8 +1069,8 @@ export function MusicPromptPanel({
   const handleResampleLyrics = () => {
     updateMusicPrompt({
       ...currentConfig,
-      bpm: activeBpm,
-      style: activeStyle,
+      bpm: primarySelectedCard?.bpm ?? currentConfig.bpm,
+      style: primarySelectedCard?.name ?? currentConfig.style,
       lyrics: autoLyricsData.text,
     });
   };
@@ -818,14 +1113,18 @@ export function MusicPromptPanel({
         noModifiers: true,
         shift: false,
         preventDefault: true,
-        handler: () => void handleCopyAll(),
+        handler: () => {
+          const idx = selectedSlots[0] ?? 0;
+          void handleCopyCard(idx);
+        },
       },
       {
         key: "o",
         noModifiers: true,
         shift: false,
         preventDefault: true,
-        handler: () => handleOpenFlowMusic(),
+        enabled: !launchingJobs && selectedSlots.length > 0,
+        handler: () => void handleGenerateSelectedStyles(),
       },
       {
         key: "c",
@@ -859,8 +1158,8 @@ export function MusicPromptPanel({
   );
 
   return (
-    <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-y-auto pr-1 pb-2 xl:grid-cols-[minmax(380px,1fr)_minmax(420px,1.08fr)] xl:overflow-hidden xl:pr-0 xl:pb-0">
-      {/* Left column: Audio versions (top) + Style prompt (bottom, fills remaining space) */}
+    <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-y-auto pr-1 pb-2 xl:grid-cols-[minmax(400px,1.06fr)_minmax(380px,1fr)] xl:overflow-hidden xl:pr-0 xl:pb-0">
+      {/* Left column: Audio versions (top) + 3 Style Cards (bottom) */}
       <div className="flex flex-col gap-3 xl:min-h-0">
         {/* Section 1: Uploaded Audio Versions (V1 / V2 / V3) */}
         <section
@@ -881,439 +1180,562 @@ export function MusicPromptPanel({
             }
           }}
           className={cn(
-            "flex shrink-0 flex-col gap-2.5 rounded-lg border bg-card p-3.5 transition-colors xl:max-h-[48%] xl:overflow-hidden",
+            "flex shrink-0 flex-col gap-2.5 rounded-lg border bg-card p-3.5 transition-colors xl:max-h-[46%] xl:overflow-hidden",
             isDragging ? "border-foreground bg-accent/40" : "border-border",
           )}
         >
-        <input
-          ref={fileInputRef}
-          type="file"
-          multiple
-          accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.webm"
-          className="hidden"
-          onChange={(e) => {
-            if (e.target.files?.length) {
-              void handleUploadFiles(e.target.files);
-            }
-          }}
-        />
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.webm"
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files?.length) {
+                void handleUploadFiles(e.target.files);
+              }
+            }}
+          />
 
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <Music className="size-4 shrink-0 text-foreground" />
-              <span className="text-xs font-semibold text-foreground">
-                配乐版本
-              </span>
-              <Badge variant="secondary" className="font-mono-tabular text-[10px]">
-                {audioVersions.length} 个版本
-              </Badge>
-              {activeVersion ? (
-                <Badge variant="default" className="text-[10px]">
-                  当前生效：{activeVersion.label}
-                </Badge>
-              ) : hasLegacyExternalAudio ? (
-                <Badge variant="secondary" className="text-[10px]">
-                  外部音频：{script.audio}
-                </Badge>
-              ) : (
-                <Badge variant="muted" className="text-[10px]">
-                  当前无配乐
-                </Badge>
-              )}
-            </div>
-            <p className="mt-1 text-[11px] text-muted-foreground">
-              上传 Google Flow Music 生成的音频，点击卡片切换左侧视频配乐，或点播放键单独试听
-            </p>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1.5">
-            <Button
-              variant="outline"
-              size="xs"
-              disabled={refreshingAudio}
-              onClick={() => void handleRefreshAudioVersions(false)}
-              title={withShortcutTitle(
-                "从本地服务拉取插件新回填的配乐版本（不覆盖当前剧本草稿）",
-                "R",
-              )}
-            >
-              <RefreshCw className={cn("size-3", refreshingAudio && "animate-spin")} />
-              刷新
-              <ShortcutKbd keys="R" />
-            </Button>
-            <Button
-              variant={!script.audio ? "secondary" : "outline"}
-              size="xs"
-              disabled={!script.audio}
-              onClick={() => void handleSelectNoAudio()}
-              title={withShortcutTitle("暂时关闭背景配乐，仅保留微信音效", "X")}
-            >
-              <VolumeX className="size-3" />
-              无配乐
-              <ShortcutKbd keys="X" />
-            </Button>
-            <Button
-              size="xs"
-              disabled={uploading}
-              title={withShortcutTitle("上传音乐", "U")}
-              onClick={() => fileInputRef.current?.click()}
-            >
-              {uploading ? (
-                <Loader2 className="size-3 animate-spin" />
-              ) : (
-                <Upload className="size-3" />
-              )}
-              {uploading ? "上传中..." : "上传音乐"}
-              <ShortcutKbd
-                keys="U"
-                kbdClassName="border-primary-foreground/25 bg-primary-foreground/15 text-primary-foreground"
-              />
-            </Button>
-          </div>
-        </div>
-
-        {syncNotice && (
-          <div className="flex items-center justify-between gap-2 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-700 dark:text-emerald-300">
-            <span className="flex items-center gap-1.5">
-              {backfillPolling && <Loader2 className="size-3 shrink-0 animate-spin" />}
-              {syncNotice}
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                stopBackfillPolling();
-                setSyncNotice(null);
-              }}
-              className="cursor-pointer opacity-70 hover:opacity-100"
-            >
-              <X className="size-3" />
-            </button>
-          </div>
-        )}
-
-        {uploadError && (
-          <div className="flex items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive">
-            <span>{uploadError}</span>
-            <button
-              type="button"
-              onClick={() => setUploadError(null)}
-              className="cursor-pointer opacity-70 hover:opacity-100"
-            >
-              <X className="size-3" />
-            </button>
-          </div>
-        )}
-
-        {audioVersions.length === 0 ? (
-          <button
-            type="button"
-            disabled={uploading}
-            onClick={() => fileInputRef.current?.click()}
-            className={cn(
-              "flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-md border border-dashed px-4 py-5 text-center transition-colors",
-              isDragging
-                ? "border-foreground bg-accent/50"
-                : "border-border/80 bg-muted/25 hover:border-foreground/40 hover:bg-muted/40",
-            )}
-          >
-            {uploading ? (
-              <Loader2 className="size-5 animate-spin text-muted-foreground" />
-            ) : (
-              <Upload className="size-5 text-muted-foreground" />
-            )}
-            <span className="text-xs font-medium text-foreground">
-              {uploading
-                ? "正在上传音频..."
-                : "拖拽或点击上传本地音频（支持多选批量上传）"}
-            </span>
-            <span className="text-[11px] text-muted-foreground">
-              支持 MP3 / WAV / M4A / AAC / OGG / FLAC · 自动生成 V1 / V2 / V3 版本
-            </span>
-          </button>
-        ) : (
-          <div className="min-h-0 space-y-1.5 overflow-y-auto pr-0.5">
-            {audioVersions.map((version, idx) => {
-              const isActive = activeVersionId === version.id;
-              const isAuditioningThis = auditionId === version.id;
-              const isPlayingThis = isAuditioningThis && auditionPlaying;
-              const isEditingThis = editingId === version.id;
-              const isDeletingThis = deletingId === version.id;
-              const displayDuration =
-                isAuditioningThis && auditionDuration > 0
-                  ? auditionDuration
-                  : version.durationSec;
-
-              return (
-                <div
-                  key={version.id}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => {
-                    if (!isEditingThis) {
-                      void handleSelectVersion(version);
-                    }
-                  }}
-                  onKeyDown={(e) => {
-                    if (!isEditingThis && e.key === "Enter") {
-                      e.preventDefault();
-                      void handleSelectVersion(version);
-                    }
-                  }}
-                  className={cn(
-                    "group flex items-center gap-2.5 rounded-md border px-3 py-2 text-left transition-colors",
-                    isEditingThis ? "cursor-default" : "cursor-pointer",
-                    isActive
-                      ? "border-foreground bg-accent/70 shadow-xs"
-                      : "border-border bg-background/70 hover:bg-muted/60",
-                  )}
-                >
-                  {/* Standalone pure-audio play/pause button */}
-                  <button
-                    type="button"
-                    title={isPlayingThis ? "暂停试听" : "单独试听音频"}
-                    aria-label={isPlayingThis ? "暂停试听" : "单独试听音频"}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleToggleAudition(version);
-                    }}
-                    className={cn(
-                      "flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-colors",
-                      isPlayingThis
-                        ? "border-foreground bg-foreground text-background"
-                        : "border-border bg-background text-foreground hover:border-foreground/50 hover:bg-accent",
-                    )}
-                  >
-                    {isPlayingThis ? (
-                      <Pause className="size-3 fill-current" />
-                    ) : (
-                      <Play className="size-3 translate-x-[0.5px] fill-current" />
-                    )}
-                  </button>
-
-                  {/* Version info / inline editor */}
-                  <div className="min-w-0 flex-1">
-                    {isEditingThis ? (
-                      <div
-                        className="flex flex-wrap items-center gap-1.5"
-                        onClick={(e) => e.stopPropagation()}
-                        onKeyDown={(e) => e.stopPropagation()}
-                      >
-                        <input
-                          type="text"
-                          value={editLabel}
-                          onChange={(e) => setEditLabel(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              void handleCommitEdit(version.id);
-                            } else if (e.key === "Escape") {
-                              handleCancelEdit();
-                            }
-                          }}
-                          placeholder={`V${version.version}`}
-                          autoFocus
-                          className="h-6 w-28 rounded border border-input bg-background px-1.5 text-xs font-medium text-foreground outline-none focus:border-ring"
-                        />
-                        <input
-                          type="text"
-                          value={editNote}
-                          onChange={(e) => setEditNote(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              void handleCommitEdit(version.id);
-                            } else if (e.key === "Escape") {
-                              handleCancelEdit();
-                            }
-                          }}
-                          placeholder="备注（如：副歌更抓耳）"
-                          className="h-6 min-w-[140px] flex-1 rounded border border-input bg-background px-1.5 text-xs text-foreground outline-none focus:border-ring"
-                        />
-                        <Button
-                          size="xs"
-                          onClick={() => void handleCommitEdit(version.id)}
-                        >
-                          <Check className="size-3" />
-                          保存
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="xs"
-                          onClick={handleCancelEdit}
-                        >
-                          取消
-                        </Button>
-                      </div>
-                    ) : (
-                      <>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {idx < 9 && <ShortcutKbd keys={String(idx + 1)} />}
-                          <span className="text-xs font-semibold text-foreground">
-                            {version.label}
-                          </span>
-                          {isActive && (
-                            <span className="inline-flex items-center gap-0.5 rounded bg-foreground px-1.5 py-0.5 text-[10px] font-medium text-background">
-                              <Check className="size-2.5" />
-                              生效中
-                            </span>
-                          )}
-                          {version.style && (
-                            <Badge variant="secondary" className="text-[10px]">
-                              {version.style}
-                            </Badge>
-                          )}
-                          {version.bpm && (
-                            <span className="font-mono-tabular text-[10px] text-muted-foreground">
-                              {version.bpm} BPM
-                            </span>
-                          )}
-                          {version.note && (
-                            <span className="truncate text-[11px] text-foreground/80">
-                              · {version.note}
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="mt-0.5 flex items-center gap-2 text-[11px] text-muted-foreground">
-                          <span className="font-mono-tabular">
-                            {isAuditioningThis && auditionDuration > 0
-                              ? `${formatMinuteSec(auditionTime)} / ${formatMinuteSec(auditionDuration)}`
-                              : displayDuration
-                                ? formatMinuteSec(displayDuration)
-                                : "--:--"}
-                          </span>
-                          {version.filename && (
-                            <span
-                              className="truncate"
-                              title={version.filename}
-                            >
-                              {version.filename}
-                            </span>
-                          )}
-                        </div>
-                      </>
-                    )}
-                  </div>
-
-                  {/* Row actions */}
-                  {!isEditingThis && (
-                    <div
-                      className="flex shrink-0 items-center gap-0.5"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        title="重命名 / 添加备注"
-                        aria-label="重命名 / 添加备注"
-                        onClick={() => handleStartEdit(version)}
-                      >
-                        <Pencil className="size-3 text-muted-foreground" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        disabled={isDeletingThis}
-                        title="删除此版本及本地音频文件"
-                        aria-label="删除此版本及本地音频文件"
-                        onClick={() => void handleDeleteVersion(version)}
-                      >
-                        {isDeletingThis ? (
-                          <Loader2 className="size-3 animate-spin text-muted-foreground" />
-                        ) : (
-                          <Trash2 className="size-3 text-muted-foreground hover:text-destructive" />
-                        )}
-                      </Button>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-
-            <div className="pt-0.5 text-center text-[10px] text-muted-foreground">
-              支持直接拖拽新音频到此卡片区域继续添加版本（自动递增编号）
-            </div>
-          </div>
-        )}
-        </section>
-
-        {/* Section 2: Google Flow Music Style Prompt */}
-        <section className="flex flex-col gap-2.5 rounded-lg border border-border bg-card p-3.5 xl:min-h-0 xl:flex-1">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
-                <GoogleFlowMusicLogo />
+                <Music className="size-4 shrink-0 text-foreground" />
                 <span className="text-xs font-semibold text-foreground">
-                  Google Flow Music 提示词
+                  配乐版本
                 </span>
-                {activeBpm ? (
-                  <Badge variant="secondary" className="font-mono-tabular text-[10px]">
-                    {activeBpm} BPM
-                  </Badge>
-                ) : null}
-                <Badge variant="muted" className="font-mono-tabular text-[10px]">
-                  {formatMinuteSec(script.durationSec)}
+                <Badge
+                  variant="secondary"
+                  className="font-mono-tabular text-[10px]"
+                >
+                  {audioVersions.length} 个版本
                 </Badge>
+                {activeVersion ? (
+                  <Badge variant="default" className="text-[10px]">
+                    当前生效：{activeVersion.label}
+                  </Badge>
+                ) : hasLegacyExternalAudio ? (
+                  <Badge variant="secondary" className="text-[10px]">
+                    外部音频：{script.audio}
+                  </Badge>
+                ) : (
+                  <Badge variant="muted" className="text-[10px]">
+                    当前无配乐
+                  </Badge>
+                )}
               </div>
               <p className="mt-1 text-[11px] text-muted-foreground">
-                编辑风格提示词，点击一键复制将自动拼接右侧歌词
+                多风格自动回传后点击卡片即可切换左侧视频配乐，点播放键可单独试听选版
               </p>
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5">
               <Button
                 variant="outline"
-                size="sm"
-                title={withShortcutTitle(
-                  "复制完整提示词并在新标签页打开 Flow Music 新建歌曲",
-                  "O",
-                )}
-                onClick={handleOpenFlowMusic}
+                size="xs"
+                disabled={refreshingAudio}
+                onClick={() => void handleRefreshAudioVersions(false)}
+                title={withShortcutTitle("刷新配乐版本列表", "R")}
               >
-                <ExternalLink className="size-3.5" />
-                去 Flow Music 新建
-                <ShortcutKbd keys="O" />
+                <RefreshCw
+                  className={cn("size-3", refreshingAudio && "animate-spin")}
+                />
+                刷新
+                <ShortcutKbd keys="R" />
               </Button>
               <Button
-                size="sm"
-                title={withShortcutTitle("一键复制完整提示词", "C")}
-                onClick={() => void handleCopyAll()}
+                variant={!script.audio ? "secondary" : "outline"}
+                size="xs"
+                disabled={!script.audio}
+                onClick={() => void handleSelectNoAudio()}
+                title={withShortcutTitle("暂时关闭背景配乐，仅保留微信音效", "X")}
               >
-                {copiedAll ? (
-                  <Check className="size-3.5" />
+                <VolumeX className="size-3" />
+                无配乐
+                <ShortcutKbd keys="X" />
+              </Button>
+              <Button
+                size="xs"
+                disabled={uploading}
+                title={withShortcutTitle("上传音乐", "U")}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                {uploading ? (
+                  <Loader2 className="size-3 animate-spin" />
                 ) : (
-                  <Copy className="size-3.5" />
+                  <Upload className="size-3" />
                 )}
-                {copiedAll ? "已复制完整提示词" : "一键复制"}
+                {uploading ? "上传中..." : "上传音乐"}
                 <ShortcutKbd
-                  keys="C"
+                  keys="U"
                   kbdClassName="border-primary-foreground/25 bg-primary-foreground/15 text-primary-foreground"
                 />
               </Button>
             </div>
           </div>
 
-          <div className="flex flex-col gap-1.5 xl:min-h-0 xl:flex-1">
-            <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-              <span>风格提示词（可自由编辑）</span>
-              <span className="font-mono-tabular">
-                {currentConfig.prompt.length} 字符
+          {syncNotice && (
+            <div className="flex items-center justify-between gap-2 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-700 dark:text-emerald-300">
+              <span className="flex items-center gap-1.5">
+                {backfillPolling && (
+                  <Loader2 className="size-3 shrink-0 animate-spin" />
+                )}
+                {syncNotice}
               </span>
+              <button
+                type="button"
+                onClick={() => {
+                  stopBackfillPolling();
+                  setSyncNotice(null);
+                }}
+                className="cursor-pointer opacity-70 hover:opacity-100"
+              >
+                <X className="size-3" />
+              </button>
             </div>
-            <textarea
-              value={currentConfig.prompt}
-              onChange={(e) =>
-                updateMusicPrompt({
-                  ...currentConfig,
-                  bpm: activeBpm,
-                  style: activeStyle,
-                  prompt: e.target.value,
-                })
-              }
-              rows={6}
-              spellCheck={false}
-              placeholder="在此填写 Google Flow Music 风格提示词（如 BPM、人声质感、配器与氛围）..."
-              className="min-h-[140px] resize-y rounded-md border border-border bg-background/60 p-3 font-mono-tabular text-xs leading-relaxed text-foreground outline-none focus:border-ring xl:min-h-0 xl:flex-1 xl:resize-none"
-            />
+          )}
+
+          {uploadError && (
+            <div className="flex items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive">
+              <span>{uploadError}</span>
+              <button
+                type="button"
+                onClick={() => setUploadError(null)}
+                className="cursor-pointer opacity-70 hover:opacity-100"
+              >
+                <X className="size-3" />
+              </button>
+            </div>
+          )}
+
+          {audioVersions.length === 0 ? (
+            <button
+              type="button"
+              disabled={uploading}
+              onClick={() => fileInputRef.current?.click()}
+              className={cn(
+                "flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-md border border-dashed px-4 py-4 text-center transition-colors",
+                isDragging
+                  ? "border-foreground bg-accent/50"
+                  : "border-border/80 bg-muted/25 hover:border-foreground/40 hover:bg-muted/40",
+              )}
+            >
+              {uploading ? (
+                <Loader2 className="size-5 animate-spin text-muted-foreground" />
+              ) : (
+                <Upload className="size-5 text-muted-foreground" />
+              )}
+              <span className="text-xs font-medium text-foreground">
+                {uploading
+                  ? "正在上传音频..."
+                  : "勾选下方风格一键后台生成，或拖拽上传本地音频"}
+              </span>
+              <span className="text-[11px] text-muted-foreground">
+                支持 MP3 / WAV / M4A / AAC / OGG / FLAC · 自动带风格命名对比试听
+              </span>
+            </button>
+          ) : (
+            <div className="min-h-0 space-y-1.5 overflow-y-auto pr-0.5">
+              {audioVersions.map((version, idx) => {
+                const isActive = activeVersionId === version.id;
+                const isNew = newVersionIdSet.has(version.id);
+                const isAuditioningThis = auditionId === version.id;
+                const isPlayingThis = isAuditioningThis && auditionPlaying;
+                const isEditingThis = editingId === version.id;
+                const isDeletingThis = deletingId === version.id;
+                const displayDuration =
+                  isAuditioningThis && auditionDuration > 0
+                    ? auditionDuration
+                    : version.durationSec;
+
+                return (
+                  <div
+                    key={version.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => {
+                      if (!isEditingThis) {
+                        void handleSelectVersion(version);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (!isEditingThis && e.key === "Enter") {
+                        e.preventDefault();
+                        void handleSelectVersion(version);
+                      }
+                    }}
+                    className={cn(
+                      "group flex items-center gap-2.5 rounded-md border px-3 py-2 text-left transition-colors",
+                      isEditingThis ? "cursor-default" : "cursor-pointer",
+                      isActive
+                        ? "border-foreground bg-accent/70 shadow-xs"
+                        : isNew
+                          ? "border-emerald-500/45 bg-emerald-500/5 hover:bg-emerald-500/10"
+                          : "border-border bg-background/70 hover:bg-muted/60",
+                    )}
+                  >
+                    <button
+                      type="button"
+                      title={isPlayingThis ? "暂停试听" : "单独试听音频"}
+                      aria-label={isPlayingThis ? "暂停试听" : "单独试听音频"}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleToggleAudition(version);
+                      }}
+                      className={cn(
+                        "flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-colors",
+                        isPlayingThis
+                          ? "border-foreground bg-foreground text-background"
+                          : "border-border bg-background text-foreground hover:border-foreground/50 hover:bg-accent",
+                      )}
+                    >
+                      {isPlayingThis ? (
+                        <Pause className="size-3 fill-current" />
+                      ) : (
+                        <Play className="size-3 translate-x-[0.5px] fill-current" />
+                      )}
+                    </button>
+
+                    <div className="min-w-0 flex-1">
+                      {isEditingThis ? (
+                        <div
+                          className="flex flex-wrap items-center gap-1.5"
+                          onClick={(e) => e.stopPropagation()}
+                          onKeyDown={(e) => e.stopPropagation()}
+                        >
+                          <input
+                            type="text"
+                            value={editLabel}
+                            onChange={(e) => setEditLabel(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                void handleCommitEdit(version.id);
+                              } else if (e.key === "Escape") {
+                                handleCancelEdit();
+                              }
+                            }}
+                            placeholder={`V${version.version}`}
+                            autoFocus
+                            className="h-6 w-28 rounded border border-input bg-background px-1.5 text-xs font-medium text-foreground outline-none focus:border-ring"
+                          />
+                          <input
+                            type="text"
+                            value={editNote}
+                            onChange={(e) => setEditNote(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                void handleCommitEdit(version.id);
+                              } else if (e.key === "Escape") {
+                                handleCancelEdit();
+                              }
+                            }}
+                            placeholder="备注（如：副歌更抓耳）"
+                            className="h-6 min-w-[140px] flex-1 rounded border border-input bg-background px-1.5 text-xs text-foreground outline-none focus:border-ring"
+                          />
+                          <Button
+                            size="xs"
+                            onClick={() => void handleCommitEdit(version.id)}
+                          >
+                            <Check className="size-3" />
+                            保存
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            onClick={handleCancelEdit}
+                          >
+                            取消
+                          </Button>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {idx < 9 && <ShortcutKbd keys={String(idx + 1)} />}
+                            <span className="text-xs font-semibold text-foreground">
+                              {version.label}
+                            </span>
+                            {isNew && (
+                              <span className="inline-flex items-center rounded bg-emerald-500 px-1.5 py-0.5 text-[9px] font-bold tracking-wide text-white">
+                                NEW
+                              </span>
+                            )}
+                            {isActive && (
+                              <span className="inline-flex items-center gap-0.5 rounded bg-foreground px-1.5 py-0.5 text-[10px] font-medium text-background">
+                                <Check className="size-2.5" />
+                                生效中
+                              </span>
+                            )}
+                            {version.style &&
+                              !version.label.includes(version.style) && (
+                                <Badge variant="secondary" className="text-[10px]">
+                                  {getMusicStyleShortName(version.style)}
+                                </Badge>
+                              )}
+                            {version.bpm && (
+                              <span className="font-mono-tabular text-[10px] text-muted-foreground">
+                                {version.bpm} BPM
+                              </span>
+                            )}
+                            {version.note && (
+                              <span className="truncate text-[11px] text-foreground/80">
+                                · {version.note}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="mt-0.5 flex items-center gap-2 text-[11px] text-muted-foreground">
+                            <span className="font-mono-tabular">
+                              {isAuditioningThis && auditionDuration > 0
+                                ? `${formatMinuteSec(auditionTime)} / ${formatMinuteSec(auditionDuration)}`
+                                : displayDuration
+                                  ? formatMinuteSec(displayDuration)
+                                  : "--:--"}
+                            </span>
+                            {version.filename && (
+                              <span className="truncate" title={version.filename}>
+                                {version.filename}
+                              </span>
+                            )}
+                          </div>
+                        </>
+                      )}
+                    </div>
+
+                    {!isEditingThis && (
+                      <div
+                        className="flex shrink-0 items-center gap-0.5"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          title="重命名 / 添加备注"
+                          aria-label="重命名 / 添加备注"
+                          onClick={() => handleStartEdit(version)}
+                        >
+                          <Pencil className="size-3 text-muted-foreground" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          disabled={isDeletingThis}
+                          title="删除此版本及本地音频文件"
+                          aria-label="删除此版本及本地音频文件"
+                          onClick={() => void handleDeleteVersion(version)}
+                        >
+                          {isDeletingThis ? (
+                            <Loader2 className="size-3 animate-spin text-muted-foreground" />
+                          ) : (
+                            <Trash2 className="size-3 text-muted-foreground hover:text-destructive" />
+                          )}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* Section 2: 3 Style Preset Cards for Google Flow Music */}
+        <section className="flex flex-col gap-2.5 rounded-lg border border-border bg-card p-3.5 xl:min-h-0 xl:flex-1 xl:overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <GoogleFlowMusicLogo />
+                <span className="text-xs font-semibold text-foreground">
+                  音乐风格方案
+                </span>
+                <Badge variant="secondary" className="font-mono-tabular text-[10px]">
+                  已选 {selectedSlots.length}/{styleCards.length}
+                </Badge>
+                <Badge variant="muted" className="font-mono-tabular text-[10px]">
+                  {formatMinuteSec(script.durationSec)}
+                </Badge>
+                {extConnected === true && (
+                  <Badge
+                    variant="secondary"
+                    className="border border-emerald-500/30 bg-emerald-500/10 text-[10px] text-emerald-700 dark:text-emerald-300"
+                  >
+                    扩展已就绪
+                  </Badge>
+                )}
+              </div>
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                默认勾选 1 种并记住你的偏好，可同时勾选 1~3 种在后台错峰生成并自动回传
+              </p>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={handleSelectAllOrSingle}
+                title="快速在 1 种与全部 3 种风格间切换"
+              >
+                {selectedSlots.length >= styleCards.length ? "仅选 1 个" : "全选 3 个"}
+              </Button>
+              <Button
+                size="sm"
+                disabled={launchingJobs || selectedSlots.length === 0}
+                title={withShortcutTitle(
+                  `后台打开 ${selectedSlots.length} 个 Flow Music 标签页生成并自动回传`,
+                  "O",
+                )}
+                onClick={() => void handleGenerateSelectedStyles()}
+              >
+                {launchingJobs ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="size-3.5" />
+                )}
+                去 Flow Music 生成（已选 {selectedSlots.length} 个）
+                <ShortcutKbd
+                  keys="O"
+                  kbdClassName="border-primary-foreground/25 bg-primary-foreground/15 text-primary-foreground"
+                />
+              </Button>
+            </div>
+          </div>
+
+          <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-0.5">
+            {styleCards.map((card, idx) => {
+              const isChecked = selectedSlots.includes(idx);
+              const isExpanded = expandedSlot === idx;
+              const isCopied = copiedCardIdx === idx;
+              const presetSummary = MUSIC_STYLE_PRESETS.find(
+                (p) => p.id === card.presetId,
+              )?.summary;
+
+              return (
+                <div
+                  key={`slot-${idx}`}
+                  className={cn(
+                    "rounded-md border transition-colors",
+                    isChecked
+                      ? "border-foreground/60 bg-accent/35"
+                      : "border-border bg-background/60",
+                  )}
+                >
+                  <div className="flex items-center gap-2 px-2.5 py-2">
+                    <label className="flex cursor-pointer items-center">
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={() => toggleSlotSelected(idx)}
+                        aria-label={`勾选风格 ${card.shortName}`}
+                        className="size-3.5 cursor-pointer rounded border-border accent-foreground"
+                      />
+                    </label>
+
+                    <span className="shrink-0 font-mono-tabular text-[10px] font-semibold text-muted-foreground">
+                      #{idx + 1}
+                    </span>
+
+                    <select
+                      aria-label={`选择第 ${idx + 1} 个音乐风格`}
+                      value={card.presetId}
+                      onChange={(e) =>
+                        handleChangeCardPreset(idx, e.target.value)
+                      }
+                      className="h-7 min-w-0 flex-1 cursor-pointer truncate rounded border border-border/80 bg-background px-2 text-xs font-medium text-foreground outline-none focus:border-ring"
+                    >
+                      {(card.isEpisodeCustom ||
+                        (idx === 0 && Boolean(script.musicPrompt?.prompt?.trim()))) && (
+                        <option value="custom">
+                          本集定制 · {getMusicStyleShortName(script.musicPrompt?.style) || "自定义"}
+                        </option>
+                      )}
+                      {MUSIC_STYLE_PRESETS.map((preset) => (
+                        <option key={preset.id} value={preset.id}>
+                          {preset.name}
+                        </option>
+                      ))}
+                    </select>
+
+                    {card.bpm ? (
+                      <Badge
+                        variant="secondary"
+                        className="hidden shrink-0 font-mono-tabular text-[10px] sm:inline-flex"
+                      >
+                        {card.bpm} BPM
+                      </Badge>
+                    ) : null}
+
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      title={
+                        idx === (selectedSlots[0] ?? 0)
+                          ? withShortcutTitle("复制该风格完整提示词 + 歌词", "C")
+                          : "复制该风格完整提示词 + 歌词"
+                      }
+                      aria-label="复制完整提示词"
+                      onClick={() => void handleCopyCard(idx)}
+                    >
+                      {isCopied ? (
+                        <Check className="size-3 text-emerald-500" />
+                      ) : (
+                        <Copy className="size-3 text-muted-foreground" />
+                      )}
+                    </Button>
+
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      title={isExpanded ? "收起提示词" : "展开微调提示词"}
+                      aria-label={isExpanded ? "收起提示词" : "展开微调提示词"}
+                      onClick={() =>
+                        setExpandedSlot((cur) => (cur === idx ? null : idx))
+                      }
+                    >
+                      {isExpanded ? (
+                        <ChevronUp className="size-3.5 text-muted-foreground" />
+                      ) : (
+                        <ChevronDown className="size-3.5 text-muted-foreground" />
+                      )}
+                    </Button>
+                  </div>
+
+                  {!isExpanded && (
+                    <div className="truncate px-8 pb-2 text-[11px] text-muted-foreground">
+                      {presetSummary || card.prompt.split("\n")[0] || "点击右侧箭头编辑提示词"}
+                    </div>
+                  )}
+
+                  {isExpanded && (
+                    <div className="border-t border-border/70 px-2.5 pt-2 pb-2.5">
+                      <div className="mb-1 flex items-center justify-between text-[10px] text-muted-foreground">
+                        <span>风格提示词（点击上方生成会自动拼接右侧歌词）</span>
+                        <span className="font-mono-tabular">
+                          {card.prompt.length} 字符
+                        </span>
+                      </div>
+                      <textarea
+                        value={card.prompt}
+                        onChange={(e) =>
+                          handleEditCardPrompt(idx, e.target.value)
+                        }
+                        rows={5}
+                        spellCheck={false}
+                        placeholder="填写 Google Flow Music 风格提示词（BPM、人声质感、配器与氛围）..."
+                        className="w-full resize-y rounded-md border border-border bg-background/80 p-2.5 font-mono-tabular text-[11px] leading-relaxed text-foreground outline-none focus:border-ring"
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {extConnected === false && (
+              <div className="flex items-center gap-1.5 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+                <ExternalLink className="size-3.5 shrink-0" />
+                <span>
+                  未检测到 ChatBeat Flow Music 扩展桥接：请加载 <code className="font-mono">extension/dist</code> 并在 Chrome 扩展页点击刷新，即可启用多风格后台并发与自动关闭标签页。
+                </span>
+              </div>
+            )}
           </div>
         </section>
       </div>
@@ -1323,7 +1745,7 @@ export function MusicPromptPanel({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
             <Pencil className="size-3.5 text-muted-foreground" />
-            <span className="font-semibold text-foreground">歌词内容</span>
+            <span className="font-semibold text-foreground">共用歌词</span>
             <Badge variant="secondary" className="text-[10px]">
               {hasCustomLyrics ? "已精修" : "默认 50% 抽样"}
             </Badge>
@@ -1364,8 +1786,8 @@ export function MusicPromptPanel({
           onChange={(e) =>
             updateMusicPrompt({
               ...currentConfig,
-              bpm: activeBpm,
-              style: activeStyle,
+              bpm: primarySelectedCard?.bpm ?? currentConfig.bpm,
+              style: primarySelectedCard?.name ?? currentConfig.style,
               lyrics: e.target.value,
             })
           }

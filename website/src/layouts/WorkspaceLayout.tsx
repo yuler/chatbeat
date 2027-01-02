@@ -22,11 +22,18 @@ import { CreateEpisodeDialog } from "@/components/CreateEpisodeDialog";
 import { CreateProjectDialog } from "@/components/CreateProjectDialog";
 import { ShortcutHelpController } from "@/components/ShortcutHelpDialog";
 import { Sidebar } from "@/components/Sidebar";
+import { StudioNotificationOverlay } from "@/components/StudioNotificationOverlay";
 import { useConfirm, type ConfirmOptions } from "@/components/ui/confirm-dialog";
 import { useGlobalShortcuts } from "@/hooks/useGlobalShortcuts";
 import { useCompactLayout } from "@/hooks/useMediaQuery";
+import {
+  useStudioNotifications,
+  type StudioNotificationItem,
+  type StudioToastItem,
+} from "@/hooks/useStudioNotifications";
 import { useStudioTheme, type StudioTheme } from "@/hooks/useStudioTheme";
 import { api } from "@/lib/api";
+import { focusFlowMusicTabViaExtension } from "@/lib/extensionBridge";
 import type { EpisodeTabId } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 
@@ -91,6 +98,7 @@ export interface WorkspaceContextValue {
     episodeSlug: string,
     title: string,
   ) => Promise<void>;
+  notifications: ReturnType<typeof useStudioNotifications>;
 }
 
 export function useWorkspaceContext(): WorkspaceContextValue {
@@ -102,10 +110,12 @@ export function WorkspaceLayout() {
   const params = useParams<{ projectSlug?: string; episodeSlug?: string }>();
   const isLobbyActive = Boolean(useMatch("/projects"));
   const isGlobalCharactersActive = Boolean(useMatch("/characters"));
+  const isGlobalMemesActive = Boolean(useMatch("/memes"));
   const isCharactersActive = Boolean(useMatch("/projects/:projectSlug/characters"));
 
   const { theme: studioTheme, toggleTheme: toggleStudioTheme } = useStudioTheme();
   const { confirm, confirmDialog } = useConfirm();
+  const notifications = useStudioNotifications();
 
   const [projects, setProjects] = useState<ProjectWithEpisodes[]>([]);
   const [loading, setLoading] = useState(true);
@@ -362,6 +372,10 @@ export function WorkspaceLayout() {
     navigate("/characters");
   }, [navigate]);
 
+  const openGlobalMemes = useCallback(() => {
+    navigate("/memes");
+  }, [navigate]);
+
   const openCharacters = useCallback(
     (projectSlug: string) => {
       navigate(`/projects/${projectSlug}/characters`);
@@ -499,6 +513,55 @@ export function WorkspaceLayout() {
     return null;
   }, [activeProject, lastEpisodeSlug, params.episodeSlug]);
 
+  const handleSelectNotification = useCallback(
+    (item: StudioNotificationItem) => {
+      notifications.markRead(item.id);
+      if (item.status === "error" && typeof item.tabId === "number") {
+        void focusFlowMusicTabViaExtension(item.tabId).then((res) => {
+          if (!res.ok) {
+            notifications.pushToast({
+              variant: "info",
+              title: "标签页已关闭，已为你跳转至剧集音乐页",
+              detail: res.error || "可重新发起生成",
+            });
+            navigate(
+              `/projects/${item.projectSlug}/episodes/${item.episodeSlug}?tab=music-prompt`,
+            );
+          }
+        });
+        return;
+      }
+      navigate(
+        `/projects/${item.projectSlug}/episodes/${item.episodeSlug}?tab=music-prompt`,
+      );
+    },
+    [navigate, notifications],
+  );
+
+  const handleToastAction = useCallback(
+    (toast: StudioToastItem) => {
+      if (toast.notificationId) {
+        notifications.markRead(toast.notificationId);
+      }
+      if (toast.variant === "error" && typeof toast.tabId === "number") {
+        void focusFlowMusicTabViaExtension(toast.tabId).then((res) => {
+          if (!res.ok && toast.projectSlug && toast.episodeSlug) {
+            navigate(
+              `/projects/${toast.projectSlug}/episodes/${toast.episodeSlug}?tab=music-prompt`,
+            );
+          }
+        });
+        return;
+      }
+      if (toast.projectSlug && toast.episodeSlug) {
+        navigate(
+          `/projects/${toast.projectSlug}/episodes/${toast.episodeSlug}?tab=music-prompt`,
+        );
+      }
+    },
+    [navigate, notifications],
+  );
+
   useGlobalShortcuts({
     projects,
     activeProject,
@@ -511,6 +574,7 @@ export function WorkspaceLayout() {
     onSwitchEpisodeTab: switchEpisodeTab,
     onOpenLobby: openLobby,
     onOpenGlobalCharacters: openGlobalCharacters,
+    onOpenGlobalMemes: openGlobalMemes,
     onOpenProjectCharacters: openCharacters,
   });
 
@@ -534,6 +598,7 @@ export function WorkspaceLayout() {
       deleteProject: handleDeleteProject,
       deleteEpisode: handleDeleteEpisode,
       renameEpisode: handleRenameEpisode,
+      notifications,
     }),
     [
       projects,
@@ -556,6 +621,7 @@ export function WorkspaceLayout() {
       handleDeleteProject,
       handleDeleteEpisode,
       handleRenameEpisode,
+      notifications,
     ],
   );
 
@@ -608,16 +674,24 @@ export function WorkspaceLayout() {
             activeEpisodeSlug={params.episodeSlug ?? null}
             isLobbyActive={isLobbyActive}
             isGlobalCharactersActive={isGlobalCharactersActive}
+            isGlobalMemesActive={isGlobalMemesActive}
             isCharactersActive={isCharactersActive}
             onSelectProject={selectProject}
             onOpenLobby={openLobby}
             onOpenGlobalCharacters={openGlobalCharacters}
+            onOpenGlobalMemes={openGlobalMemes}
             onOpenCharacters={openCharacters}
             onSelectEpisode={selectEpisode}
             onOpenCreateProject={openCreateProject}
             onOpenCreateEpisode={openCreateEpisode}
             onRenameEpisode={handleRenameEpisode}
             onDeleteEpisode={handleDeleteEpisode}
+            notificationItems={notifications.items}
+            notificationUnreadCount={notifications.unreadCount}
+            notificationActiveJobCount={notifications.activeJobCount}
+            onSelectNotification={handleSelectNotification}
+            onMarkAllNotificationsRead={notifications.markAllRead}
+            onClearNotifications={notifications.clearNotifications}
           />
         </div>
         {!compactLayout && !sidebarCollapsed ? (
@@ -665,6 +739,11 @@ export function WorkspaceLayout() {
 
       {confirmDialog}
       <ShortcutHelpController hasActiveProject={Boolean(activeProject)} />
+      <StudioNotificationOverlay
+        toasts={notifications.toasts}
+        onDismiss={notifications.dismissToast}
+        onAction={handleToastAction}
+      />
     </div>
   );
 }

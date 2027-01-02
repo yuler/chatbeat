@@ -24,6 +24,7 @@ interface UseGlobalShortcutsArgs {
   ) => void;
   onOpenLobby: () => void;
   onOpenGlobalCharacters: () => void;
+  onOpenGlobalMemes: () => void;
   onOpenProjectCharacters: (projectSlug: string) => void;
 }
 
@@ -51,6 +52,7 @@ export function useGlobalShortcuts({
   onSwitchEpisodeTab,
   onOpenLobby,
   onOpenGlobalCharacters,
+  onOpenGlobalMemes,
   onOpenProjectCharacters,
 }: UseGlobalShortcutsArgs): void {
   const cycleProject = (delta: -1 | 1) => {
@@ -135,6 +137,9 @@ export function useGlobalShortcuts({
           } else if (k === "c") {
             e.preventDefault();
             onOpenGlobalCharacters();
+          } else if (k === "m") {
+            e.preventDefault();
+            onOpenGlobalMemes();
           } else if (k === "r" && activeProject) {
             e.preventDefault();
             onOpenProjectCharacters(activeProject.slug);

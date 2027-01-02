@@ -26,9 +26,30 @@ describe("flowMusicHandoff URL & hash parser", () => {
     expect(payload).toEqual({
       projectSlug: "demo",
       episodeSlug: "christmas-return",
+      jobId: undefined,
       webUrl: "http://localhost:5173",
       apiUrl: undefined,
       autoRun: true,
+      autoClose: false,
+    });
+  });
+
+  test("preserves jobId and autoClose flags in handoff hash", () => {
+    const url = buildFlowMusicHandoffUrl({
+      projectSlug: "demo",
+      episodeSlug: "ep-1",
+      jobId: "job-abc-123",
+      autoClose: true,
+    });
+    const payload = parseFlowMusicHandoffHash(new URL(url).hash);
+    expect(payload).toEqual({
+      projectSlug: "demo",
+      episodeSlug: "ep-1",
+      jobId: "job-abc-123",
+      webUrl: undefined,
+      apiUrl: undefined,
+      autoRun: true,
+      autoClose: true,
     });
   });
 
@@ -53,9 +74,11 @@ describe("flowMusicHandoff URL & hash parser", () => {
     expect(payload).toEqual({
       projectSlug: "demo",
       episodeSlug: "ep-1",
+      jobId: undefined,
       webUrl: undefined,
       apiUrl: undefined,
       autoRun: true,
+      autoClose: false,
     });
 
     expect(buildStudioEpisodeMusicUrl("javascript:alert(1)", "demo", "ep-1")).toBe(

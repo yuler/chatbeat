@@ -126,6 +126,7 @@ interface TimelineCueListProps {
   ) => void;
   onChangeEffectType: (effectId: string, next: FeaturedCameraEffectType) => void;
   onChangeLyricStyle: (lyricId: string, next: LyricStyle) => void;
+  onOpenMemesLibrary?: () => void;
 }
 
 export function TimelineCueList({
@@ -153,6 +154,7 @@ export function TimelineCueList({
   onUpdateMessageStripConfig,
   onChangeEffectType,
   onChangeLyricStyle,
+  onOpenMemesLibrary,
 }: TimelineCueListProps) {
   const phoneLayout = useIsPhoneLayout();
   const [adjustKey, setAdjustKey] = useState<string | null>(null);
@@ -246,6 +248,7 @@ export function TimelineCueList({
                     onUpdateMessageStripConfig={onUpdateMessageStripConfig}
                     onChangeEffectType={onChangeEffectType}
                     onChangeLyricStyle={onChangeLyricStyle}
+                    onOpenMemesLibrary={onOpenMemesLibrary}
                   />
                 );
               })}
@@ -276,6 +279,7 @@ export function TimelineCueList({
                 onUpdateMessageStripConfig={onUpdateMessageStripConfig}
                 onChangeEffectType={onChangeEffectType}
                 onChangeLyricStyle={onChangeLyricStyle}
+                onOpenMemesLibrary={onOpenMemesLibrary}
               />
             </div>
           </DialogContent>
@@ -415,6 +419,7 @@ function CueRow({
   onUpdateMessageStripConfig,
   onChangeEffectType,
   onChangeLyricStyle,
+  onOpenMemesLibrary,
 }: {
   cue: CueItem;
   idx: number;
@@ -435,6 +440,7 @@ function CueRow({
   onUpdateMessageStripConfig: TimelineCueListProps["onUpdateMessageStripConfig"];
   onChangeEffectType: TimelineCueListProps["onChangeEffectType"];
   onChangeLyricStyle: TimelineCueListProps["onChangeLyricStyle"];
+  onOpenMemesLibrary?: TimelineCueListProps["onOpenMemesLibrary"];
 }) {
   const sender =
     cue.kind === "message" && cue.senderId
@@ -627,6 +633,7 @@ function CueRow({
             onUpdateMessageStripConfig={onUpdateMessageStripConfig}
             onChangeEffectType={onChangeEffectType}
             onChangeLyricStyle={onChangeLyricStyle}
+            onOpenMemesLibrary={onOpenMemesLibrary}
           />
         </div>
       ) : null}
@@ -685,6 +692,7 @@ function CueAdjustFields({
   onUpdateMessageStripConfig,
   onChangeEffectType,
   onChangeLyricStyle,
+  onOpenMemesLibrary,
 }: {
   cue: CueItem;
   script: EpisodeScript;
@@ -695,6 +703,7 @@ function CueAdjustFields({
   onUpdateMessageStripConfig: TimelineCueListProps["onUpdateMessageStripConfig"];
   onChangeEffectType: TimelineCueListProps["onChangeEffectType"];
   onChangeLyricStyle: TimelineCueListProps["onChangeLyricStyle"];
+  onOpenMemesLibrary?: TimelineCueListProps["onOpenMemesLibrary"];
 }) {
   const msgObj =
     cue.kind === "message" && cue.sceneId
@@ -822,8 +831,15 @@ function CueAdjustFields({
               },
               { value: "none", label: "无梗图" },
               ...memes.map((meme) => ({ value: meme.id, label: meme.name })),
+              ...(onOpenMemesLibrary
+                ? [{ value: "__manage_memes__", label: "+ 去梗图库添加…" }]
+                : []),
             ]}
             onValueChange={(value) => {
+              if (value === "__manage_memes__") {
+                onOpenMemesLibrary?.();
+                return;
+              }
               if (value && cue.sceneId) {
                 if (value === "auto") {
                   onUpdateMessageStripConfig(
@@ -872,6 +888,14 @@ function CueAdjustFields({
                   {meme.name}
                 </SelectItem>
               ))}
+              {onOpenMemesLibrary ? (
+                <SelectItem
+                  value="__manage_memes__"
+                  className="mt-1 border-t border-border/60 font-medium text-primary"
+                >
+                  + 去梗图库添加…
+                </SelectItem>
+              ) : null}
             </SelectContent>
           </Select>
         </div>

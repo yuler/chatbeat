@@ -4,6 +4,8 @@ import type {
   EpisodeScript,
   EpisodeSummary,
   MemeAsset,
+  MemeSearchResultItem,
+  MemeSearchSource,
   MessageMood,
   MusicPromptConfig,
   ProjectWithEpisodes,
@@ -392,11 +394,65 @@ export const api = {
       return data.meme;
     },
 
+    async update(
+      memeId: string,
+      patch: { name?: string; mood?: MessageMood; tags?: string[] },
+    ): Promise<MemeAsset> {
+      const res = await fetch(`/api/memes/${memeId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      const data = await parseJson<{ meme: MemeAsset }>(res);
+      return data.meme;
+    },
+
     async delete(memeId: string): Promise<void> {
       const res = await fetch(`/api/memes/${memeId}`, {
         method: "DELETE",
       });
       await parseJson<{ ok: boolean }>(res);
+    },
+
+    async search(
+      query: string,
+      source: MemeSearchSource = "fabiaoqing",
+      page = 1,
+    ): Promise<{
+      source: MemeSearchSource;
+      fallbackUsed: boolean;
+      items: MemeSearchResultItem[];
+    }> {
+      const params = new URLSearchParams({
+        q: query,
+        source,
+        page: String(page),
+      });
+      const res = await fetch(`/api/memes/search?${params.toString()}`);
+      return parseJson<{
+        source: MemeSearchSource;
+        fallbackUsed: boolean;
+        items: MemeSearchResultItem[];
+      }>(res);
+    },
+
+    async importUrl(input: {
+      url: string;
+      name: string;
+      mood: MessageMood;
+      tags?: string[];
+    }): Promise<MemeAsset> {
+      const res = await fetch("/api/memes/import-url", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      });
+      const data = await parseJson<{ meme: MemeAsset }>(res);
+      return data.meme;
+    },
+
+    proxyImageUrl(url: string): string {
+      return `/api/memes/proxy?url=${encodeURIComponent(url)}`;
     },
   },
 };
