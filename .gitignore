@@ -3,5 +3,6 @@ dist/
 .remotion/
 .DS_Store
 *.log
+docs/tmp/
 storage/*
 !storage/sfx/

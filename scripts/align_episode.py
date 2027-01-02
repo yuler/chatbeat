@@ -657,6 +657,14 @@ def print_human_report(ref: str, report: dict[str, Any], written: bool) -> None:
                 f"  {sc['id']:<10} {sc['oldStart']:>5.1f}s -> {sc['newStart']:>5.1f}s ({sign}{sc['delta']:.1f}s)"
             )
 
+    if report.get("effects"):
+        print("\nEffects:")
+        for fx in report["effects"]:
+            sign = "+" if fx["delta"] >= 0 else ""
+            print(
+                f"  {fx['id']:<18} ({fx['type']:<10}) {fx['oldStart']:>5.1f}s -> {fx['newStart']:>5.1f}s ({sign}{fx['delta']:.1f}s)"
+            )
+
     print("\nLyrics:")
     print(f"  {'ID':<5} {'Old -> New':<16} {'Delta':<8} {'End':<6} {'Conf':<5} {'Flags':<14} Text")
     for lr in report["lyrics"]:
@@ -708,6 +716,7 @@ def align_messages_directly(
     aligned_raw: list[dict[str, Any]],
     audio_dur: float,
     beat_info: dict[str, float],
+    cascade: bool = True,
     snap_scenes: bool = True,
     global_offset: float = 0.0,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -715,6 +724,7 @@ def align_messages_directly(
     script = copy.deepcopy(original_script)
     scenes = script.get("scenes") or []
     old_scenes = original_script.get("scenes") or []
+    old_dur = float(original_script.get("durationSec") or audio_dur)
 
     last_vocal_end = aligned_raw[-1]["end"] + global_offset if aligned_raw else audio_dur
     natural_tail = audio_dur - last_vocal_end
@@ -791,10 +801,25 @@ def align_messages_directly(
     scene_reports: list[dict[str, Any]] = []
     for s_idx, sc in enumerate(scenes):
         msgs = sc.get("messages") or []
-        # Interpolate any skipped punctuation-only messages (e.g. "???" or "...") between neighbors
+        prev_scene_floor = 0.0
+        if s_idx > 0:
+            prev_msgs = scenes[s_idx - 1].get("messages") or []
+            if prev_msgs:
+                prev_scene_floor = float(prev_msgs[-1]["time"]) + 0.1
+            else:
+                prev_scene_floor = float(scenes[s_idx - 1].get("startTime", 0.0)) + 0.4
+
+        # Interpolate skipped unaligned messages (time-divider, recall, pure punctuation)
+        msg_by_id: dict[str, dict[str, Any]] = {
+            m["id"]: m for m in msgs if isinstance(m, dict) and m.get("id")
+        }
         for m_idx, msg in enumerate(msgs):
             if (s_idx, m_idx) in aligned_set:
                 continue
+            mtype = msg.get("type")
+            has_end = mtype not in ("time-divider", "recall") or (
+                msg.get("endTime") is not None
+            )
             prev_end = None
             for back in range(m_idx - 1, -1, -1):
                 if (s_idx, back) in aligned_set:
@@ -805,12 +830,33 @@ def align_messages_directly(
                 if (s_idx, fwd) in aligned_set:
                     next_start = float(msgs[fwd]["time"])
                     break
-            if prev_end is not None and next_start is not None and next_start > prev_end:
-                msg["time"] = round1(prev_end)
-                msg["endTime"] = round1(max(prev_end + 0.35, next_start))
+
+            if prev_end is not None and next_start is not None:
+                if next_start > prev_end:
+                    msg["time"] = round1(prev_end)
+                    if has_end:
+                        msg["endTime"] = round1(max(prev_end + 0.35, next_start))
+                else:
+                    msg["time"] = round1(next_start)
+                    if has_end:
+                        msg["endTime"] = round1(max(next_start + 0.35, prev_end))
             elif prev_end is not None:
                 msg["time"] = round1(min(target_dur - 0.5, prev_end + 0.1))
-                msg["endTime"] = round1(min(target_dur - 0.2, msg["time"] + 0.8))
+                if has_end:
+                    msg["endTime"] = round1(min(target_dur - 0.2, msg["time"] + 0.8))
+            elif next_start is not None:
+                # Scene-leading unaligned message (e.g. time-divider before first vocal bubble)
+                lead_t = clamp(next_start - 0.3, prev_scene_floor, next_start)
+                msg["time"] = round1(lead_t)
+                if has_end:
+                    msg["endTime"] = round1(max(msg["time"] + 0.3, next_start))
+
+            if mtype == "recall" and msg.get("targetMessageId"):
+                target_msg = msg_by_id.get(msg["targetMessageId"])
+                if target_msg is not None:
+                    msg["time"] = round1(
+                        min(target_dur - 0.3, max(float(msg["time"]), float(target_msg["time"]) + 0.4))
+                    )
 
         # Clamp overlapping endTimes
         for m_idx in range(len(msgs) - 1):
@@ -826,7 +872,8 @@ def align_messages_directly(
             mapped = float(msgs[0]["time"])
             if snap_scenes:
                 snapped = snap_to_beat(mapped, beat_info, max_delta=0.28)
-                if snapped <= mapped + 0.05:
+                # Snap on or slightly before the first message so leading dividers remain visible
+                if snapped <= mapped:
                     mapped = snapped
             prev_sc_t = float(scenes[s_idx - 1]["startTime"])
             sc["startTime"] = round1(clamp(mapped, prev_sc_t + 0.4, target_dur - 0.8))
@@ -838,6 +885,74 @@ def align_messages_directly(
                 "delta": round1(sc["startTime"] - old_s_start),
             }
         )
+
+    # Cascade-remap typingSpans & camera effects using aligned message anchors
+    effect_reports: list[dict[str, Any]] = []
+    if cascade and msg_refs:
+        old_anchors = [
+            {
+                "startTime": float(old_scenes[s_i]["messages"][m_i]["time"]),
+                "endTime": float(
+                    old_scenes[s_i]["messages"][m_i].get("endTime")
+                    if old_scenes[s_i]["messages"][m_i].get("endTime") is not None
+                    else float(old_scenes[s_i]["messages"][m_i]["time"]) + 0.5
+                ),
+            }
+            for s_i, m_i, _ in msg_refs
+        ]
+        new_anchors = [
+            {
+                "startTime": float(scenes[s_i]["messages"][m_i]["time"]),
+                "endTime": float(
+                    scenes[s_i]["messages"][m_i].get("endTime")
+                    if scenes[s_i]["messages"][m_i].get("endTime") is not None
+                    else float(scenes[s_i]["messages"][m_i]["time"]) + 0.5
+                ),
+            }
+            for s_i, m_i, _ in msg_refs
+        ]
+        control_pts = build_control_points(old_anchors, new_anchors, old_dur, target_dur)
+
+        for s_idx, (sc, old_sc) in enumerate(zip(scenes, old_scenes)):
+            sc_start = float(sc["startTime"])
+            next_sc_start = (
+                float(scenes[s_idx + 1]["startTime"])
+                if s_idx + 1 < len(scenes)
+                else target_dur
+            )
+            span_upper = max(sc_start + 0.2, next_sc_start - 0.15)
+            for span, old_span in zip(
+                sc.get("typingSpans") or [], old_sc.get("typingSpans") or []
+            ):
+                st = map_with_nearest_lyric_snap(
+                    float(old_span["startTime"]), old_anchors, new_anchors, control_pts
+                )
+                et = map_with_nearest_lyric_snap(
+                    float(old_span["endTime"]), old_anchors, new_anchors, control_pts
+                )
+                st = clamp(st, sc_start, span_upper - 0.2)
+                et = clamp(et, st + 0.2, span_upper)
+                span["startTime"] = round1(st)
+                span["endTime"] = round1(et)
+
+        for fx, old_fx in zip(
+            script.get("effects") or [], original_script.get("effects") or []
+        ):
+            old_ft = float(old_fx["startTime"])
+            mapped_ft = map_with_nearest_lyric_snap(
+                old_ft, old_anchors, new_anchors, control_pts
+            )
+            new_ft = round1(clamp(mapped_ft, 0.0, max(0.0, target_dur - 0.8)))
+            fx["startTime"] = new_ft
+            effect_reports.append(
+                {
+                    "id": fx.get("id", ""),
+                    "type": fx.get("type", ""),
+                    "oldStart": old_ft,
+                    "newStart": new_ft,
+                    "delta": round1(new_ft - old_ft),
+                }
+            )
 
     report = {
         "mode": "messages",
@@ -852,6 +967,7 @@ def align_messages_directly(
             "flaggedCount": sum(1 for r in line_reports if r["flags"]),
         },
         "scenes": scene_reports,
+        "effects": effect_reports,
         "flaggedWindows": flagged_windows,
         "lyrics": line_reports,
     }
@@ -1027,6 +1143,7 @@ def main() -> int:
             aligned_raw=aligned_raw,
             audio_dur=audio_dur,
             beat_info=beat_info,
+            cascade=not args.no_cascade,
             snap_scenes=not args.no_snap_scenes,
             global_offset=args.offset,
         )

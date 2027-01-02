@@ -1,6 +1,6 @@
 ---
 name: chatbeat-music-first
-description: Produce high-rhythm ChatBeat vertical short-drama episodes using a Music-First (以歌定画) two-phase workflow: (1) write narrative, strong-rhyme, zero-intro lyrics & Google Flow Music prompt first; (2) after the MP3 is generated, analyze its real vocal/beat timestamps and snap sparse, punchy WeChat anchor bubbles, dynamic lyric subtitles, and camera effects onto the beat, then render and inspect out.mp4. Use whenever creating, rewriting, or syncing a ChatBeat episode.
+description: Produce high-rhythm ChatBeat vertical short-drama episodes using a Music-First (以歌定画) two-phase workflow: (1) write authentic, natural WeChat-dialogue, zero-intro lyrics & Google Flow Music prompt first (preserving real chat cadence without forced rhyming or uniform line lengths); (2) after the MP3 is generated, analyze its real vocal/beat timestamps and snap WeChat bubbles, dynamic lyric subtitles, and camera effects onto the beat, then render and inspect out.mp4. Use whenever creating, rewriting, or syncing a ChatBeat episode.
 ---
 
 # ChatBeat Music-First Production Workflow (以歌定画)
@@ -19,7 +19,7 @@ Instead, choose the right stage mode for the story:
 
 ---
 
-## Phase 1: Story → Rich Rhymed Lyrics & Google Flow Music Prompt
+## Phase 1: Story → Natural Chat Lyrics & Google Flow Music Prompt
 
 ### 1. Gather Context
 - Read the episode script from SQLite via CLI:
@@ -34,10 +34,14 @@ Instead, choose the right stage mode for the story:
 - **Always reserve a 2–4s `[Outro]`**: Never end the lyrics on a hard cut flush with the final second—leave a short musical resolution, final beat decay, or 1-line closing tag + instrumental tail so the ending feels landed rather than abruptly chopped off.
 
 ### 3. Lyrics Craft Rules
-- **Short staccato phrasing (`3+5` or `7–10` Chinese chars per line)**: Keep every line crisp and breathable so the AI vocalist NEVER rushes, slurs, or invents gibberish filler.
-- **Narrative richness over verbatim copy**: Sing the context, inner monologue, and punchlines—do not blindly dump every chat bubble verbatim.
-- **Strong per-section end-rhymes (分段换韵)**: Every section (3–4 lines) shares ONE booming, clean Mandarin end-rhyme (preferring 双押 or strong open vowels like `-ang`, `-ao`, `-an`, `-ian`, `-ong`). Switch rhymes on each new section for maximum lift.
-- **Avoid tongue-twisters**: Never cram 16+ characters or awkward consonant clusters into one line.
+- **真实聊天感优先，严禁强行押韵与句式对齐 (Authentic Chat First — NO Forced Rhymes or Uniform Line Lengths)**:
+  - **不要句句硬凑押韵、不要把每行写成字数工整的对仗句！** 强制押韵（如每段死扣同一个韵脚）或句式过于整齐，会瞬间失去微信聊天记录的真实感，变成尴尬的“打油诗 / 数来宝”。
+  - **保留真实微信聊天的长短错落感**：像真人发微信一样，自然混用超短反应（如 `额`、`啊？`、`卧槽`、`+1`、`行吧`、`真的假的`）和正常口语短句（6–14 字）。一个人情绪激动时可以连发两三条短消息，而不是憋成一句工整的七言诗。
+  - **顺口、好笑、有梗大于押韵**：如果某两句金句/副歌刚好顺口带韵可以留着，但**绝不为了押韵去编造真人绝不会打出来的生硬词句**（例如“绝不差”“全泡汤”“别掉档”）。
+- **Breathable real-WeChat phrasing (好唱不烫嘴)**: Avoid cramming 18+ characters or awkward tongue-twisters into one bubble—just like real WeChat chatting, break longer thoughts into 2–3 quick consecutive bubbles so the AI vocalist delivers them naturally without rushing or slurring.
+- **Mode-aware writing**:
+  - In `strip` mode (**Bubble IS the Lyric**), every lyric line IS the literal WeChat bubble shown on screen—write 100% authentic conversational chat lines with natural pacing, reactions, and comedic twists.
+  - In `phone` mode, lyrics may weave in brief narrator/inner-monologue commentary around sparse anchor bubbles, still keeping wording natural and conversational rather than stiffly rhymed.
 
 ### 4. Google Flow Music Prompt Formula
 Always include these constraints in `script.musicPrompt.prompt` (prompt template: `Mandarin vocal song for a fast-paced vertical comedy chat short video, strictly <BPM> BPM, <M:SS> duration.` + `Genre & Style` + `Vocals` + `Instrumentation` + `Mood & Mix`):
