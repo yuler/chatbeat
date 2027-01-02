@@ -38,6 +38,13 @@ import gfmIcon from "@/assets/gfm-icon-4c.png";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ShortcutKbd } from "@/components/ui/kbd";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { useHotkeys } from "@/hooks/useHotkeys";
 import { episodeKeyOf } from "@/hooks/useStudioNotifications";
 import { useWorkspaceContext } from "@/layouts/WorkspaceLayout";
@@ -1662,6 +1669,23 @@ export function MusicPromptPanel({
               const presetSummary = MUSIC_STYLE_PRESETS.find(
                 (p) => p.id === card.presetId,
               )?.summary;
+              const showCustomOption =
+                card.isEpisodeCustom ||
+                (idx === 0 && Boolean(script.musicPrompt?.prompt?.trim()));
+              const presetSelectItems = [
+                ...(showCustomOption
+                  ? [
+                      {
+                        value: "custom",
+                        label: `本集定制 · ${getMusicStyleShortName(script.musicPrompt?.style) || "自定义"}`,
+                      },
+                    ]
+                  : []),
+                ...MUSIC_STYLE_PRESETS.map((preset) => ({
+                  value: preset.id,
+                  label: preset.name,
+                })),
+              ];
 
               return (
                 <div
@@ -1688,26 +1712,30 @@ export function MusicPromptPanel({
                       #{idx + 1}
                     </span>
 
-                    <select
-                      aria-label={`选择第 ${idx + 1} 个音乐风格`}
+                    <Select
                       value={card.presetId}
-                      onChange={(e) =>
-                        handleChangeCardPreset(idx, e.target.value)
-                      }
-                      className="h-7 min-w-0 flex-1 cursor-pointer truncate rounded border border-border/80 bg-background px-2 text-xs font-medium text-foreground outline-none focus:border-ring"
+                      items={presetSelectItems}
+                      onValueChange={(value) => {
+                        if (value) {
+                          handleChangeCardPreset(idx, value);
+                        }
+                      }}
                     >
-                      {(card.isEpisodeCustom ||
-                        (idx === 0 && Boolean(script.musicPrompt?.prompt?.trim()))) && (
-                        <option value="custom">
-                          本集定制 · {getMusicStyleShortName(script.musicPrompt?.style) || "自定义"}
-                        </option>
-                      )}
-                      {MUSIC_STYLE_PRESETS.map((preset) => (
-                        <option key={preset.id} value={preset.id}>
-                          {preset.name}
-                        </option>
-                      ))}
-                    </select>
+                      <SelectTrigger
+                        size="sm"
+                        aria-label={`选择第 ${idx + 1} 个音乐风格`}
+                        className="h-7 min-w-0 flex-1 border-border/80 text-xs font-medium"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent align="start">
+                        {presetSelectItems.map((option) => (
+                          <SelectItem key={option.value} value={option.value}>
+                            {option.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
 
                     {card.bpm ? (
                       <Badge
