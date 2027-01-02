@@ -1,6 +1,9 @@
 import type { ProjectWithEpisodes } from "@chatbeat/shared";
 import { Check, ChevronsUpDown, FolderKanban, MessageSquare, Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { ShortcutKbd } from "@/components/ui/kbd";
+import { useHotkeys } from "@/hooks/useHotkeys";
+import { subscribeProjectSwitcherOpen } from "@/hooks/useShortcutStore";
 import { cn } from "@/lib/utils";
 
 interface ProjectSwitcherProps {
@@ -21,7 +24,22 @@ export function ProjectSwitcher({
   onOpenCreateProject,
 }: ProjectSwitcherProps) {
   const [open, setOpen] = useState(false);
+  const [highlightedIndex, setHighlightedIndex] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    return subscribeProjectSwitcherOpen(() => {
+      setOpen(true);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const activeIdx = activeProject
+      ? projects.findIndex((p) => p.slug === activeProject.slug)
+      : -1;
+    setHighlightedIndex(activeIdx >= 0 ? activeIdx : 0);
+  }, [open, activeProject, projects]);
 
   useEffect(() => {
     if (!open) return;
@@ -30,16 +48,51 @@ export function ProjectSwitcher({
         setOpen(false);
       }
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
     document.addEventListener("mousedown", onMouseDown);
-    window.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("mousedown", onMouseDown);
-      window.removeEventListener("keydown", onKeyDown);
     };
   }, [open]);
+
+  useHotkeys(
+    [
+      {
+        key: "Escape",
+        allowInInput: true,
+        preventDefault: true,
+        handler: () => setOpen(false),
+      },
+      {
+        key: "ArrowDown",
+        preventDefault: true,
+        handler: () => {
+          if (projects.length === 0) return;
+          setHighlightedIndex((prev) => (prev + 1) % projects.length);
+        },
+      },
+      {
+        key: "ArrowUp",
+        preventDefault: true,
+        handler: () => {
+          if (projects.length === 0) return;
+          setHighlightedIndex(
+            (prev) => (prev - 1 + projects.length) % projects.length,
+          );
+        },
+      },
+      {
+        key: "Enter",
+        preventDefault: true,
+        handler: () => {
+          const target = projects[highlightedIndex];
+          if (!target) return;
+          setOpen(false);
+          onSelectProject(target.slug);
+        },
+      },
+    ],
+    { scope: "dialog", enabled: open },
+  );
 
   return (
     <div ref={containerRef} className="relative shrink-0 border-b border-sidebar-border px-2.5 py-2.5">
@@ -48,8 +101,12 @@ export function ProjectSwitcher({
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         aria-haspopup="listbox"
-        title={activeProject ? `切换项目（当前：${activeProject.name}）` : "选择项目"}
-        className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-sidebar-accent"
+        title={
+          activeProject
+            ? `切换项目（当前：${activeProject.name}） (G → P)`
+            : "选择项目 (G → P)"
+        }
+        className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-sidebar-accent"
       >
         <div className="flex size-7 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground">
           <MessageSquare className="size-3.5" />
@@ -64,13 +121,22 @@ export function ProjectSwitcher({
               : "选择或新建项目"}
           </div>
         </div>
+        <ShortcutKbd keys={["G", "P"]} />
         <ChevronsUpDown className="size-3.5 shrink-0 text-muted-foreground" />
       </button>
 
       {open && (
-        <div className="absolute left-2 right-2 top-full z-50 mt-1 overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-lg">
-          <div className="px-2.5 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-            切换项目 · {projects.length}
+        <div
+          data-slot="project-switcher-popover"
+          className="absolute left-2 right-2 top-full z-50 mt-1 overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-lg"
+        >
+          <div className="flex items-center justify-between px-2.5 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+            <span>切换项目 · {projects.length}</span>
+            {projects.length > 0 && (
+              <span className="font-normal normal-case text-muted-foreground/70">
+                ↑↓ 选择 · ⏎ 确认
+              </span>
+            )}
           </div>
           <div className="max-h-60 overflow-y-auto px-1.5 pb-1.5">
             {projects.length === 0 ? (
@@ -78,22 +144,27 @@ export function ProjectSwitcher({
                 暂无项目
               </div>
             ) : (
-              projects.map((project) => {
+              projects.map((project, index) => {
                 const isCurrent =
                   !isLobbyActive && activeProject?.slug === project.slug;
+                const isHighlighted = index === highlightedIndex;
                 return (
                   <button
                     key={project.slug}
                     type="button"
+                    onMouseEnter={() => setHighlightedIndex(index)}
                     onClick={() => {
                       setOpen(false);
                       onSelectProject(project.slug);
                     }}
                     className={cn(
                       "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
-                      isCurrent
-                        ? "bg-accent font-medium text-foreground"
-                        : "text-foreground/85 hover:bg-muted",
+                      isHighlighted
+                        ? "bg-accent text-foreground"
+                        : isCurrent
+                          ? "bg-accent/60 font-medium text-foreground"
+                          : "text-foreground/85 hover:bg-muted",
+                      isCurrent && "font-medium",
                     )}
                   >
                     <span className="min-w-0 flex-1 truncate">{project.name}</span>

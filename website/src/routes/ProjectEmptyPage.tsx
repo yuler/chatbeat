@@ -4,7 +4,10 @@ import { useNavigate, useParams } from "react-router";
 import { SidebarToggleButton } from "@/components/SidebarToggleButton";
 import { StudioThemeToggle } from "@/components/StudioThemeToggle";
 import { Button } from "@/components/ui/button";
+import { ShortcutKbd } from "@/components/ui/kbd";
+import { useHotkeys } from "@/hooks/useHotkeys";
 import { useWorkspaceContext } from "@/layouts/WorkspaceLayout";
+import { withShortcutTitle } from "@/lib/shortcuts";
 
 export function ProjectEmptyPage() {
   const { projectSlug } = useParams<{ projectSlug: string }>();
@@ -12,6 +15,22 @@ export function ProjectEmptyPage() {
   const { projects, loading, openCreateEpisode } = useWorkspaceContext();
 
   const project = projects.find((p) => p.slug === projectSlug) ?? null;
+
+  useHotkeys(
+    [
+      {
+        key: "n",
+        noModifiers: true,
+        shift: false,
+        preventDefault: true,
+        enabled: Boolean(!loading && project),
+        handler: () => {
+          if (project) openCreateEpisode(project);
+        },
+      },
+    ],
+    { scope: "page" },
+  );
 
   useEffect(() => {
     if (loading || !project) return;
@@ -69,10 +88,15 @@ export function ProjectEmptyPage() {
           <Button
             size="sm"
             className="mt-4"
+            title={withShortcutTitle("新建剧集", "N")}
             onClick={() => openCreateEpisode(project)}
           >
             <Plus className="size-3.5" />
             新建剧集
+            <ShortcutKbd
+              keys="N"
+              kbdClassName="border-primary-foreground/25 bg-primary-foreground/15 text-primary-foreground"
+            />
           </Button>
         </div>
       </div>

@@ -19,6 +19,9 @@ import { CharacterDialog } from "@/components/CharacterDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { ShortcutKbd } from "@/components/ui/kbd";
+import { useHotkeys } from "@/hooks/useHotkeys";
+import { withShortcutTitle } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 
 interface EpisodeCharactersPanelProps {
@@ -30,6 +33,7 @@ interface EpisodeCharactersPanelProps {
   projectCharacters: CharacterWithUsage[];
   onChangeScript: (next: EpisodeScript) => void;
   onRefreshCharacters: () => Promise<void>;
+  active?: boolean;
 }
 
 export function EpisodeCharactersPanel({
@@ -39,9 +43,23 @@ export function EpisodeCharactersPanel({
   projectCharacters,
   onChangeScript,
   onRefreshCharacters,
+  active = true,
 }: EpisodeCharactersPanelProps) {
   const navigate = useNavigate();
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
+
+  useHotkeys(
+    [
+      {
+        key: "n",
+        noModifiers: true,
+        shift: false,
+        preventDefault: true,
+        handler: () => setCreateDialogOpen(true),
+      },
+    ],
+    { scope: "page", enabled: active },
+  );
 
   const charMap = useMemo(() => {
     const map = new Map<string, CharacterWithUsage>();
@@ -155,9 +173,11 @@ export function EpisodeCharactersPanel({
           <Button
             variant="outline"
             size="xs"
+            title="管理项目角色 (G → R)"
             onClick={() => navigate(`/projects/${projectSlug}/characters`)}
           >
             管理项目角色
+            <ShortcutKbd keys={["G", "R"]} />
             <ArrowUpRight className="size-3" />
           </Button>
         </div>
@@ -321,10 +341,12 @@ export function EpisodeCharactersPanel({
           <Button
             size="xs"
             variant="outline"
+            title={withShortcutTitle("新建并加入本集", "N")}
             onClick={() => setCreateDialogOpen(true)}
           >
             <Plus className="size-3" />
             新建并加入本集
+            <ShortcutKbd keys="N" />
           </Button>
         </div>
 

@@ -13,10 +13,13 @@ import {
 } from "react-router";
 import { CreateEpisodeDialog } from "@/components/CreateEpisodeDialog";
 import { CreateProjectDialog } from "@/components/CreateProjectDialog";
+import { ShortcutHelpController } from "@/components/ShortcutHelpDialog";
 import { Sidebar } from "@/components/Sidebar";
 import { useConfirm, type ConfirmOptions } from "@/components/ui/confirm-dialog";
+import { useGlobalShortcuts } from "@/hooks/useGlobalShortcuts";
 import { useStudioTheme, type StudioTheme } from "@/hooks/useStudioTheme";
 import { api } from "@/lib/api";
+import type { EpisodeTabId } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 
 export const LAST_PROJECT_KEY = "chatbeat:lastProjectSlug";
@@ -85,6 +88,14 @@ export function WorkspaceLayout() {
     }
   });
 
+  const [lastEpisodeSlug, setLastEpisodeSlug] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(LAST_EPISODE_KEY);
+    } catch {
+      return null;
+    }
+  });
+
   const [projectDialogOpen, setProjectDialogOpen] = useState(false);
   const [editingProject, setEditingProject] =
     useState<ProjectWithEpisodes | null>(null);
@@ -107,6 +118,15 @@ export function WorkspaceLayout() {
       }
       return next;
     });
+  }, []);
+
+  const expandSidebar = useCallback(() => {
+    setSidebarCollapsed(false);
+    try {
+      localStorage.setItem(SIDEBAR_COLLAPSED_KEY, "false");
+    } catch {
+      // ignore
+    }
   }, []);
 
   const refreshProjects = useCallback(async () => {
@@ -138,6 +158,7 @@ export function WorkspaceLayout() {
       }
     }
     if (params.episodeSlug) {
+      setLastEpisodeSlug(params.episodeSlug);
       try {
         localStorage.setItem(LAST_EPISODE_KEY, params.episodeSlug);
       } catch {
@@ -173,6 +194,13 @@ export function WorkspaceLayout() {
   const selectEpisode = useCallback(
     (projectSlug: string, episodeSlug: string) => {
       navigate(`/projects/${projectSlug}/episodes/${episodeSlug}`);
+    },
+    [navigate],
+  );
+
+  const switchEpisodeTab = useCallback(
+    (projectSlug: string, episodeSlug: string, tab: EpisodeTabId) => {
+      navigate(`/projects/${projectSlug}/episodes/${episodeSlug}?tab=${tab}`);
     },
     [navigate],
   );
@@ -310,6 +338,33 @@ export function WorkspaceLayout() {
     [confirm, navigate, params.episodeSlug, params.projectSlug, refreshProjects],
   );
 
+  const activeEpisodeSlug = useMemo(() => {
+    if (params.episodeSlug) return params.episodeSlug;
+    if (
+      activeProject &&
+      lastEpisodeSlug &&
+      activeProject.episodes.some((ep) => ep.slug === lastEpisodeSlug)
+    ) {
+      return lastEpisodeSlug;
+    }
+    return null;
+  }, [activeProject, lastEpisodeSlug, params.episodeSlug]);
+
+  useGlobalShortcuts({
+    projects,
+    activeProject,
+    activeEpisodeSlug,
+    onToggleSidebar: toggleSidebar,
+    onExpandSidebar: expandSidebar,
+    onToggleStudioTheme: toggleStudioTheme,
+    onSelectProject: selectProject,
+    onSelectEpisode: selectEpisode,
+    onSwitchEpisodeTab: switchEpisodeTab,
+    onOpenLobby: openLobby,
+    onOpenGlobalCharacters: openGlobalCharacters,
+    onOpenProjectCharacters: openCharacters,
+  });
+
   const outletContext = useMemo<WorkspaceContextValue>(
     () => ({
       projects,
@@ -411,6 +466,7 @@ export function WorkspaceLayout() {
       />
 
       {confirmDialog}
+      <ShortcutHelpController hasActiveProject={Boolean(activeProject)} />
     </div>
   );
 }

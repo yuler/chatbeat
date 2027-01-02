@@ -3,6 +3,7 @@ import {
   Copy,
   Film,
   FolderKanban,
+  Keyboard,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -27,6 +28,12 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { ShortcutKbd } from "@/components/ui/kbd";
+import {
+  toggleShortcutHelpOpen,
+  useShowKbdHints,
+} from "@/hooks/useShortcutStore";
+import { withShortcutTitle } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 
 interface SidebarProps {
@@ -77,6 +84,7 @@ export function Sidebar({
   const [renamingEp, setRenamingEp] = useState<EpisodeSummary | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [renaming, setRenaming] = useState(false);
+  const [showKbd, setShowKbd] = useShowKbdHints();
 
   const openRenameDialog = (ep: EpisodeSummary) => {
     setRenamingEp(ep);
@@ -113,19 +121,23 @@ export function Sidebar({
             <button
               type="button"
               onClick={() => onOpenCharacters(activeProject.slug)}
+              title="项目角色 (G → R)"
               className={cn(
-                "flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-xs transition-colors",
+                "flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs transition-colors",
                 isCharactersActive
                   ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
                   : "text-sidebar-foreground/80 hover:bg-sidebar-accent/60 hover:text-sidebar-foreground",
               )}
             >
-              <span className="flex items-center gap-2">
+              <span className="flex min-w-0 items-center gap-2">
                 <Users className="size-3.5 shrink-0 text-muted-foreground" />
-                <span>项目角色</span>
+                <span className="truncate">项目角色</span>
               </span>
-              <span className="font-mono-tabular text-[11px] text-muted-foreground">
-                {activeProject.characterCount ?? 0}
+              <span className="flex shrink-0 items-center gap-1.5">
+                <span className="font-mono-tabular text-[11px] text-muted-foreground">
+                  {activeProject.characterCount ?? 0}
+                </span>
+                <ShortcutKbd keys={["G", "R"]} />
               </span>
             </button>
 
@@ -137,7 +149,7 @@ export function Sidebar({
                 <Button
                   variant="ghost"
                   size="icon-xs"
-                  title="新建剧集"
+                  title={withShortcutTitle("新建剧集", "shift+N")}
                   onClick={() => onOpenCreateEpisode(activeProject)}
                 >
                   <Plus className="size-3.5" />
@@ -246,34 +258,68 @@ export function Sidebar({
       </div>
 
       {/* Bottom utility bar */}
-      <div className="flex shrink-0 items-center justify-between gap-1 border-t border-sidebar-border px-2 py-2">
-        <div className="flex items-center gap-0.5">
-          <button
-            type="button"
-            onClick={onOpenLobby}
-            className={cn(
-              "inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors",
-              isLobbyActive
-                ? "bg-sidebar-accent font-medium text-foreground"
-                : "text-muted-foreground hover:bg-sidebar-accent hover:text-foreground",
-            )}
-          >
-            <FolderKanban className="size-3.5" />
-            项目
-          </button>
+      <div className="shrink-0 space-y-0.5 border-t border-sidebar-border px-2 py-2">
+        <button
+          type="button"
+          onClick={onOpenLobby}
+          title="全部项目 (G → H)"
+          className={cn(
+            "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs transition-colors",
+            isLobbyActive
+              ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
+              : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground",
+          )}
+        >
+          <FolderKanban className="size-3.5 shrink-0" />
+          <span className="flex-1 text-left">全部项目</span>
+          <ShortcutKbd keys={["G", "H"]} />
+        </button>
 
+        <button
+          type="button"
+          onClick={onOpenGlobalCharacters}
+          title="全局角色库 (G → C)"
+          className={cn(
+            "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs transition-colors",
+            isGlobalCharactersActive
+              ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
+              : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground",
+          )}
+        >
+          <Users className="size-3.5 shrink-0" />
+          <span className="flex-1 text-left">全局角色库</span>
+          <ShortcutKbd keys={["G", "C"]} />
+        </button>
+
+        <div className="flex items-center gap-1 pt-1">
           <button
             type="button"
-            onClick={onOpenGlobalCharacters}
+            onClick={toggleShortcutHelpOpen}
+            title="打开快捷键指南 (?)"
+            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent/60 hover:text-foreground"
+          >
+            <Keyboard className="size-3.5 shrink-0" />
+            <span className="flex-1 truncate text-left">快捷键</span>
+            <ShortcutKbd keys="?" alwaysShow />
+          </button>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={showKbd}
+            onClick={() => setShowKbd(!showKbd)}
+            title={
+              showKbd
+                ? "当前已开启按钮 KBD 提示，点击关闭"
+                : "当前已隐藏按钮 KBD 提示，点击开启"
+            }
             className={cn(
-              "inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors",
-              isGlobalCharactersActive
-                ? "bg-sidebar-accent font-medium text-foreground"
-                : "text-muted-foreground hover:bg-sidebar-accent hover:text-foreground",
+              "shrink-0 cursor-pointer rounded-md border px-2 py-1 font-mono text-[10px] font-medium transition-colors",
+              showKbd
+                ? "border-primary/40 bg-primary/10 text-primary"
+                : "border-border bg-muted/40 text-muted-foreground hover:text-foreground",
             )}
           >
-            <Users className="size-3.5" />
-            角色库
+            KBD
           </button>
         </div>
       </div>

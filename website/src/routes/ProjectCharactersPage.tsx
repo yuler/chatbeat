@@ -10,7 +10,7 @@ import {
   UserCheck,
   Users,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { CharacterAvatar } from "@/components/CharacterAvatar";
 import { CharacterDialog } from "@/components/CharacterDialog";
@@ -19,8 +19,11 @@ import { StudioThemeToggle } from "@/components/StudioThemeToggle";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { ShortcutKbd } from "@/components/ui/kbd";
+import { useHotkeys } from "@/hooks/useHotkeys";
 import { useWorkspaceContext } from "@/layouts/WorkspaceLayout";
 import { api } from "@/lib/api";
+import { withShortcutTitle } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 
 type ViewFilter = "all" | "linked";
@@ -38,6 +41,7 @@ export function ProjectCharactersPage() {
 
   const [filter, setFilter] = useState<ViewFilter>("all");
   const [query, setQuery] = useState("");
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingCharacter, setEditingCharacter] =
@@ -113,6 +117,37 @@ export function ProjectCharactersPage() {
     setDialogOpen(true);
   };
 
+  useHotkeys(
+    [
+      {
+        key: "n",
+        noModifiers: true,
+        shift: false,
+        preventDefault: true,
+        handler: () => handleOpenCreate(),
+      },
+      {
+        key: "/",
+        noModifiers: true,
+        shift: false,
+        preventDefault: true,
+        handler: () => {
+          searchInputRef.current?.focus();
+          searchInputRef.current?.select();
+        },
+      },
+      {
+        key: "f",
+        noModifiers: true,
+        shift: false,
+        preventDefault: true,
+        handler: () =>
+          setFilter((prev) => (prev === "all" ? "linked" : "all")),
+      },
+    ],
+    { scope: "page", enabled: Boolean(projectSlug) },
+  );
+
   const handleOpenEdit = (ch: CharacterWithUsage) => {
     setEditingCharacter(ch);
     setDialogOpen(true);
@@ -155,13 +190,23 @@ export function ProjectCharactersPage() {
             size="sm"
             variant="outline"
             onClick={() => navigate("/characters")}
+            title="全局角色库 (G → C)"
           >
             全局角色库
+            <ShortcutKbd keys={["G", "C"]} />
             <ArrowUpRight className="size-3.5" />
           </Button>
-          <Button size="sm" onClick={handleOpenCreate}>
+          <Button
+            size="sm"
+            onClick={handleOpenCreate}
+            title={withShortcutTitle("新建角色", "N")}
+          >
             <Plus className="size-3.5" />
             新建角色
+            <ShortcutKbd
+              keys="N"
+              kbdClassName="border-primary-foreground/25 bg-primary-foreground/15 text-primary-foreground"
+            />
           </Button>
           <StudioThemeToggle />
         </div>
@@ -181,7 +226,10 @@ export function ProjectCharactersPage() {
             </div>
 
             <div className="flex items-center gap-2">
-              <div className="inline-flex rounded-lg border border-border bg-muted/40 p-0.5 text-xs">
+              <div
+                className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5 text-xs"
+                title={withShortcutTitle("切换全部 / 已关联", "F")}
+              >
                 <button
                   type="button"
                   onClick={() => setFilter("all")}
@@ -206,16 +254,35 @@ export function ProjectCharactersPage() {
                 >
                   已关联 ({linkedIds.length})
                 </button>
+                <ShortcutKbd keys="F" className="mx-1" />
               </div>
 
-              <div className="relative w-44">
+              <div className="relative w-48">
                 <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
                 <Input
+                  ref={searchInputRef}
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      if (query) {
+                        setQuery("");
+                      } else {
+                        e.currentTarget.blur();
+                      }
+                    }
+                  }}
                   placeholder="搜索角色..."
-                  className="h-8 pl-8 text-xs"
+                  title={withShortcutTitle("聚焦搜索框", "/")}
+                  className="h-8 pl-8 pr-7 text-xs"
                 />
+                {!query && (
+                  <ShortcutKbd
+                    keys="/"
+                    className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2"
+                  />
+                )}
               </div>
             </div>
           </div>

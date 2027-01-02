@@ -24,7 +24,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import gfmIcon from "@/assets/gfm-icon-4c.png";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ShortcutKbd } from "@/components/ui/kbd";
+import { useHotkeys } from "@/hooks/useHotkeys";
 import { api } from "@/lib/api";
+import { withShortcutTitle } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 
 export function GoogleFlowMusicLogo({ className }: { className?: string }) {
@@ -47,6 +50,8 @@ interface MusicPromptPanelProps {
   onPersistScript: (next: EpisodeScript, statusMsg?: string) => Promise<void>;
   isVideoPlaying: boolean;
   onPauseVideo: () => void;
+  active?: boolean;
+  auditionSpaceHandlerRef?: React.MutableRefObject<(() => boolean) | null>;
 }
 
 function formatMinuteSec(sec: number): string {
@@ -250,6 +255,8 @@ export function MusicPromptPanel({
   onPersistScript,
   isVideoPlaying,
   onPauseVideo,
+  active = true,
+  auditionSpaceHandlerRef,
 }: MusicPromptPanelProps) {
   const [copiedAll, setCopiedAll] = useState(false);
   const [copiedLyrics, setCopiedLyrics] = useState(false);
@@ -374,9 +381,14 @@ export function MusicPromptPanel({
 
   // Stop standalone audition if left video player starts playing
   useEffect(() => {
-    if (isVideoPlaying && auditionAudioRef.current && !auditionAudioRef.current.paused) {
+    if (isVideoPlaying && auditionAudioRef.current) {
       auditionAudioRef.current.pause();
+      auditionAudioRef.current.src = "";
+      auditionAudioRef.current = null;
+      setAuditionId(null);
       setAuditionPlaying(false);
+      setAuditionTime(0);
+      setAuditionDuration(0);
     }
   }, [isVideoPlaying]);
 
@@ -686,6 +698,77 @@ export function MusicPromptPanel({
     });
   };
 
+  // Expose Space handler so EpisodeWorkspacePage prioritizes toggling an active audition track.
+  useEffect(() => {
+    if (!auditionSpaceHandlerRef) return;
+    auditionSpaceHandlerRef.current = () => {
+      if (!active || !auditionId) return false;
+      const version = audioVersions.find((v) => v.id === auditionId);
+      if (!version) return false;
+      handleToggleAudition(version);
+      return true;
+    };
+    return () => {
+      auditionSpaceHandlerRef.current = null;
+    };
+  });
+
+  useHotkeys(
+    [
+      {
+        key: "u",
+        noModifiers: true,
+        shift: false,
+        preventDefault: true,
+        enabled: !uploading,
+        handler: () => fileInputRef.current?.click(),
+      },
+      {
+        key: "r",
+        noModifiers: true,
+        shift: false,
+        preventDefault: true,
+        enabled: !refreshingAudio,
+        handler: () => void handleRefreshAudioVersions(false),
+      },
+      {
+        key: "c",
+        noModifiers: true,
+        shift: false,
+        preventDefault: true,
+        handler: () => void handleCopyAll(),
+      },
+      {
+        key: "c",
+        noModifiers: true,
+        shift: true,
+        preventDefault: true,
+        enabled: Boolean(activeLyricsText.trim()),
+        handler: () => void handleCopyLyrics(),
+      },
+      {
+        key: "x",
+        noModifiers: true,
+        shift: false,
+        preventDefault: true,
+        enabled: Boolean(script.audio),
+        handler: () => void handleSelectNoAudio(),
+      },
+      ...Array.from({ length: 9 }, (_, index) => ({
+        code: `Digit${index + 1}`,
+        noModifiers: true,
+        shift: false,
+        preventDefault: true,
+        enabled: index < audioVersions.length,
+        handler: () => {
+          const target = audioVersions[index];
+          if (target) void handleSelectVersion(target);
+        },
+      })),
+    ],
+    { scope: "page", enabled: active },
+  );
+
   return (
     <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-y-auto pr-1 pb-2 xl:grid-cols-[minmax(360px,1fr)_minmax(420px,1.15fr)] xl:overflow-hidden xl:pr-0 xl:pb-0">
       {/* Section 1: Uploaded Audio Versions (V1 / V2 / V3) */}
@@ -759,24 +842,30 @@ export function MusicPromptPanel({
               size="xs"
               disabled={refreshingAudio}
               onClick={() => void handleRefreshAudioVersions(false)}
-              title="从本地服务拉取插件新回填的配乐版本（不覆盖当前剧本草稿）"
+              title={withShortcutTitle(
+                "从本地服务拉取插件新回填的配乐版本（不覆盖当前剧本草稿）",
+                "R",
+              )}
             >
               <RefreshCw className={cn("size-3", refreshingAudio && "animate-spin")} />
               刷新
+              <ShortcutKbd keys="R" />
             </Button>
             <Button
               variant={!script.audio ? "secondary" : "outline"}
               size="xs"
               disabled={!script.audio}
               onClick={() => void handleSelectNoAudio()}
-              title="暂时关闭背景配乐，仅保留微信音效"
+              title={withShortcutTitle("暂时关闭背景配乐，仅保留微信音效", "X")}
             >
               <VolumeX className="size-3" />
               无配乐
+              <ShortcutKbd keys="X" />
             </Button>
             <Button
               size="xs"
               disabled={uploading}
+              title={withShortcutTitle("上传音乐", "U")}
               onClick={() => fileInputRef.current?.click()}
             >
               {uploading ? (
@@ -785,6 +874,10 @@ export function MusicPromptPanel({
                 <Upload className="size-3" />
               )}
               {uploading ? "上传中..." : "上传音乐"}
+              <ShortcutKbd
+                keys="U"
+                kbdClassName="border-primary-foreground/25 bg-primary-foreground/15 text-primary-foreground"
+              />
             </Button>
           </div>
         </div>
@@ -843,7 +936,7 @@ export function MusicPromptPanel({
           </button>
         ) : (
           <div className="space-y-1.5">
-            {audioVersions.map((version) => {
+            {audioVersions.map((version, idx) => {
               const isActive = activeVersionId === version.id;
               const isAuditioningThis = auditionId === version.id;
               const isPlayingThis = isAuditioningThis && auditionPlaying;
@@ -865,10 +958,7 @@ export function MusicPromptPanel({
                     }
                   }}
                   onKeyDown={(e) => {
-                    if (
-                      !isEditingThis &&
-                      (e.key === "Enter" || e.key === " ")
-                    ) {
+                    if (!isEditingThis && e.key === "Enter") {
                       e.preventDefault();
                       void handleSelectVersion(version);
                     }
@@ -959,6 +1049,7 @@ export function MusicPromptPanel({
                     ) : (
                       <>
                         <div className="flex flex-wrap items-center gap-1.5">
+                          {idx < 9 && <ShortcutKbd keys={String(idx + 1)} />}
                           <span className="text-xs font-semibold text-foreground">
                             {version.label}
                           </span>
@@ -1073,13 +1164,21 @@ export function MusicPromptPanel({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            <Button size="sm" onClick={() => void handleCopyAll()}>
+            <Button
+              size="sm"
+              title={withShortcutTitle("一键复制完整提示词", "C")}
+              onClick={() => void handleCopyAll()}
+            >
               {copiedAll ? (
                 <Check className="size-3.5" />
               ) : (
                 <Copy className="size-3.5" />
               )}
               {copiedAll ? "已复制完整提示词" : "一键复制"}
+              <ShortcutKbd
+                keys="C"
+                kbdClassName="border-primary-foreground/25 bg-primary-foreground/15 text-primary-foreground"
+              />
             </Button>
           </div>
         </div>
@@ -1133,6 +1232,7 @@ export function MusicPromptPanel({
                 variant="outline"
                 size="xs"
                 disabled={!activeLyricsText.trim()}
+                title={withShortcutTitle("仅复制歌词", "shift+C")}
                 onClick={() => void handleCopyLyrics()}
               >
                 {copiedLyrics ? (
@@ -1141,6 +1241,7 @@ export function MusicPromptPanel({
                   <Copy className="size-3" />
                 )}
                 {copiedLyrics ? "已复制歌词" : "仅复制歌词"}
+                <ShortcutKbd keys="shift+C" />
               </Button>
             </div>
           </div>

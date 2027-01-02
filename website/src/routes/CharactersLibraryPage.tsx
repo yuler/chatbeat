@@ -23,8 +23,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { ShortcutKbd } from "@/components/ui/kbd";
+import { useHotkeys } from "@/hooks/useHotkeys";
 import { useWorkspaceContext } from "@/layouts/WorkspaceLayout";
 import { api } from "@/lib/api";
+import { withShortcutTitle } from "@/lib/shortcuts";
 
 export function CharactersLibraryPage() {
   const { confirm, refreshProjects } = useWorkspaceContext();
@@ -58,6 +61,19 @@ export function CharactersLibraryPage() {
     setEditingCharacter(null);
     setDialogOpen(true);
   };
+
+  useHotkeys(
+    [
+      {
+        key: "n",
+        noModifiers: true,
+        shift: false,
+        preventDefault: true,
+        handler: () => handleOpenCreate(),
+      },
+    ],
+    { scope: "page" },
+  );
 
   const handleOpenEdit = (ch: CharacterWithUsage) => {
     setEditingCharacter(ch);
@@ -114,9 +130,17 @@ export function CharactersLibraryPage() {
         </div>
 
         <div className="flex items-center gap-1.5">
-          <Button size="sm" onClick={handleOpenCreate}>
+          <Button
+            size="sm"
+            onClick={handleOpenCreate}
+            title={withShortcutTitle("新建角色", "N")}
+          >
             <Plus className="size-3.5" />
             新建角色
+            <ShortcutKbd
+              keys="N"
+              kbdClassName="border-primary-foreground/25 bg-primary-foreground/15 text-primary-foreground"
+            />
           </Button>
           <StudioThemeToggle />
         </div>

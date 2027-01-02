@@ -10,7 +10,10 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { ShortcutKbd } from "@/components/ui/kbd";
+import { useHotkeys } from "@/hooks/useHotkeys";
 import { useWorkspaceContext } from "@/layouts/WorkspaceLayout";
+import { withShortcutTitle } from "@/lib/shortcuts";
 
 export function ProjectsLobbyPage() {
   const {
@@ -24,6 +27,19 @@ export function ProjectsLobbyPage() {
     openCreateEpisode,
     deleteProject,
   } = useWorkspaceContext();
+
+  useHotkeys(
+    [
+      {
+        key: "n",
+        noModifiers: true,
+        shift: false,
+        preventDefault: true,
+        handler: () => openCreateProject(),
+      },
+    ],
+    { scope: "page" },
+  );
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-background">
@@ -39,9 +55,17 @@ export function ProjectsLobbyPage() {
         </div>
 
         <div className="flex items-center gap-1.5">
-          <Button size="sm" onClick={openCreateProject}>
+          <Button
+            size="sm"
+            onClick={openCreateProject}
+            title={withShortcutTitle("新建项目", "N")}
+          >
             <Plus className="size-3.5" />
             新建项目
+            <ShortcutKbd
+              keys="N"
+              kbdClassName="border-primary-foreground/25 bg-primary-foreground/15 text-primary-foreground"
+            />
           </Button>
           <StudioThemeToggle />
         </div>

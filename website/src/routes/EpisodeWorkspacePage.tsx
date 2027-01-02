@@ -72,6 +72,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { ShortcutKbd } from "@/components/ui/kbd";
 import {
   Select,
   SelectContent,
@@ -80,8 +81,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useHotkeys } from "@/hooks/useHotkeys";
 import { useWorkspaceContext } from "@/layouts/WorkspaceLayout";
 import { api } from "@/lib/api";
+import { type EpisodeTabId, withShortcutTitle } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { ChatBeatComposition } from "@/remotion/ChatBeatComposition";
 
@@ -257,22 +260,22 @@ export function EpisodeWorkspacePage() {
     episodeSlug: string;
   }>();
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
-  const { projects, studioTheme, refreshProjects } = useWorkspaceContext();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { projects, studioTheme, refreshProjects, openCreateEpisode } =
+    useWorkspaceContext();
 
   const playerRef = useRef<PlayerRef>(null);
   const cueListRef = useRef<HTMLDivElement>(null);
   const cueItemRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const lastSavedRef = useRef<{ key: string; json: string } | null>(null);
+  const auditionSpaceHandlerRef = useRef<(() => boolean) | null>(null);
 
   const [script, setScript] = useState<EpisodeScript | null>(null);
   const [allCharacters, setAllCharacters] = useState<CharacterWithUsage[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [jsonDraft, setJsonDraft] = useState<string>("");
-  const [tab, setTab] = useState<
-    "timeline" | "music-prompt" | "characters" | "json"
-  >(() => {
+  const [tab, setTab] = useState<EpisodeTabId>(() => {
     const requested = searchParams.get("tab");
     if (
       requested === "timeline" ||
@@ -296,6 +299,23 @@ export function EpisodeWorkspacePage() {
       setTab(requested);
     }
   }, [searchParams]);
+
+  const handleSelectTab = useCallback(
+    (nextTab: EpisodeTabId) => {
+      setTab(nextTab);
+      if (searchParams.get("tab") !== nextTab) {
+        setSearchParams(
+          (prev) => {
+            const next = new URLSearchParams(prev);
+            next.set("tab", nextTab);
+            return next;
+          },
+          { replace: true },
+        );
+      }
+    },
+    [searchParams, setSearchParams],
+  );
   const [cueFilter, setCueFilter] = useState<CueFilter>("all");
   const [statusText, setStatusText] = useState<string>("");
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
@@ -862,6 +882,266 @@ export function EpisodeWorkspacePage() {
     }
   };
 
+  const seekToFrameClamped = (targetFrame: number) => {
+    if (!script) return;
+    const totalFrames = Math.max(1, Math.round(script.durationSec * (script.fps || 30)));
+    const clamped = Math.max(0, Math.min(totalFrames - 1, Math.round(targetFrame)));
+    playerRef.current?.seekTo(clamped);
+    setCurrentFrame(clamped);
+  };
+
+  const seekBySec = (deltaSec: number) => {
+    if (!script) return;
+    const curFrame = playerRef.current?.getCurrentFrame() ?? currentFrame;
+    seekToFrameClamped(curFrame + Math.round(deltaSec * (script.fps || 30)));
+  };
+
+  const stepFrame = (deltaFrame: -1 | 1) => {
+    if (!script) return;
+    const player = playerRef.current;
+    if (player?.isPlaying()) {
+      player.pause();
+    }
+    const curFrame = player?.getCurrentFrame() ?? currentFrame;
+    seekToFrameClamped(curFrame + deltaFrame);
+  };
+
+  const jumpCue = (delta: -1 | 1) => {
+    if (!script || cues.length === 0) return;
+    let targetIdx: number;
+    if (delta > 0) {
+      targetIdx =
+        activePlaybackCueIdx < 0
+          ? 0
+          : Math.min(cues.length - 1, activePlaybackCueIdx + 1);
+    } else {
+      targetIdx =
+        activePlaybackCueIdx <= 0 ? 0 : activePlaybackCueIdx - 1;
+    }
+    const targetCue = cues[targetIdx];
+    if (!targetCue) return;
+    setAutoFollow(true);
+    seekToSec(targetCue.time);
+    if (tab === "timeline") {
+      scrollCueToCenter(targetCue.key);
+    }
+  };
+
+  const stepPlaybackRate = (delta: -1 | 1) => {
+    const rates = PLAYBACK_RATE_OPTIONS.map((o) => Number(o.value));
+    const curIdx = rates.findIndex((r) => Math.abs(r - playbackRate) < 0.001);
+    const baseIdx = curIdx >= 0 ? curIdx : rates.indexOf(1);
+    const nextIdx = Math.max(0, Math.min(rates.length - 1, baseIdx + delta));
+    const nextRate = rates[nextIdx];
+    if (nextRate !== undefined && nextRate !== playbackRate) {
+      setPlaybackRate(nextRate);
+      setStatusText(`播放倍速：${nextRate}x`);
+    }
+  };
+
+  const cyclePhoneFrame = () => {
+    const curIdx = IPHONE_FRAME_OPTIONS.findIndex((o) => o.id === activeFrame);
+    const nextOpt =
+      IPHONE_FRAME_OPTIONS[(curIdx + 1) % IPHONE_FRAME_OPTIONS.length];
+    if (nextOpt) {
+      handleSelectFrame(nextOpt.id);
+      setStatusText(`手机边框：${nextOpt.label}`);
+    }
+  };
+
+  const workspaceHotkeysEnabled = Boolean(!loading && !loadError && script);
+
+  useHotkeys(
+    [
+      {
+        key: " ",
+        noModifiers: true,
+        shift: false,
+        preventDefault: true,
+        handler: () => {
+          if (tab === "music-prompt" && auditionSpaceHandlerRef.current?.()) {
+            return;
+          }
+          togglePlayPause();
+        },
+      },
+      {
+        key: "ArrowLeft",
+        noModifiers: true,
+        shift: false,
+        preventDefault: true,
+        handler: () => seekBySec(-1),
+      },
+      {
+        key: "ArrowRight",
+        noModifiers: true,
+        shift: false,
+        preventDefault: true,
+        handler: () => seekBySec(1),
+      },
+      {
+        key: "ArrowLeft",
+        noModifiers: true,
+        shift: true,
+        preventDefault: true,
+        handler: () => seekBySec(-5),
+      },
+      {
+        key: "ArrowRight",
+        noModifiers: true,
+        shift: true,
+        preventDefault: true,
+        handler: () => seekBySec(5),
+      },
+      {
+        code: "Comma",
+        noModifiers: true,
+        shift: false,
+        preventDefault: true,
+        handler: () => stepFrame(-1),
+      },
+      {
+        code: "Period",
+        noModifiers: true,
+        shift: false,
+        preventDefault: true,
+        handler: () => stepFrame(1),
+      },
+      {
+        key: "k",
+        noModifiers: true,
+        shift: false,
+        preventDefault: true,
+        handler: () => jumpCue(-1),
+      },
+      {
+        key: "j",
+        noModifiers: true,
+        shift: false,
+        preventDefault: true,
+        handler: () => jumpCue(1),
+      },
+      {
+        code: "Digit0",
+        noModifiers: true,
+        shift: false,
+        preventDefault: true,
+        handler: () => seekToFrameClamped(0),
+      },
+      {
+        code: "Minus",
+        noModifiers: true,
+        shift: false,
+        preventDefault: true,
+        handler: () => stepPlaybackRate(-1),
+      },
+      {
+        code: "Equal",
+        noModifiers: true,
+        shift: false,
+        preventDefault: true,
+        handler: () => stepPlaybackRate(1),
+      },
+      {
+        key: "m",
+        noModifiers: true,
+        shift: false,
+        preventDefault: true,
+        handler: () => toggleMute(),
+      },
+      {
+        key: "s",
+        noModifiers: true,
+        shift: false,
+        preventDefault: true,
+        handler: () => toggleSfx(),
+      },
+      {
+        key: "t",
+        noModifiers: true,
+        shift: false,
+        preventDefault: true,
+        handler: () => toggleWechatTheme(),
+      },
+      {
+        key: "v",
+        noModifiers: true,
+        shift: false,
+        preventDefault: true,
+        handler: () => cyclePhoneFrame(),
+      },
+      {
+        key: "r",
+        noModifiers: true,
+        shift: true,
+        preventDefault: true,
+        enabled: isCustomLyricPosition,
+        handler: () => handleResetLyricPosition(),
+      },
+      {
+        key: "e",
+        noModifiers: true,
+        shift: false,
+        preventDefault: true,
+        handler: () => setExportDialogOpen(true),
+      },
+      {
+        key: "n",
+        noModifiers: true,
+        shift: true,
+        preventDefault: true,
+        enabled: Boolean(activeProject),
+        handler: () => {
+          if (activeProject) openCreateEpisode(activeProject);
+        },
+      },
+      // Timeline tab shortcuts
+      ...(["all", "message", "effect", "lyric"] as const).map(
+        (filterVal, idx) => ({
+          code: `Digit${idx + 1}`,
+          noModifiers: true,
+          shift: false,
+          preventDefault: true,
+          enabled: tab === "timeline",
+          handler: () => setCueFilter(filterVal),
+        }),
+      ),
+      {
+        key: "f",
+        noModifiers: true,
+        shift: false,
+        preventDefault: true,
+        enabled: tab === "timeline",
+        handler: () => {
+          setAutoFollow(true);
+          if (activePlaybackCueIdx >= 0 && cues[activePlaybackCueIdx]) {
+            scrollCueToCenter(cues[activePlaybackCueIdx].key);
+          }
+        },
+      },
+      // JSON tab shortcuts (allowed inside textarea)
+      {
+        key: "Enter",
+        mod: true,
+        allowInInput: true,
+        preventDefault: true,
+        enabled: tab === "json",
+        handler: () => handleApplyJsonDraft(),
+      },
+      {
+        key: "s",
+        mod: true,
+        shift: false,
+        alt: false,
+        allowInInput: true,
+        preventDefault: true,
+        enabled: tab === "json",
+        handler: () => handleApplyJsonDraft(),
+      },
+    ],
+    { scope: "page", enabled: workspaceHotkeysEnabled },
+  );
+
   if (loading) {
     return (
       <div className="flex h-full flex-col overflow-hidden bg-background">
@@ -929,7 +1209,7 @@ export function EpisodeWorkspacePage() {
             variant="outline"
             size="sm"
             onClick={toggleSfx}
-            title="开关微信收发提示音"
+            title={withShortcutTitle("开关微信收发提示音", "S")}
           >
             {script.soundEffects ? (
               <Volume2 className="size-3.5" />
@@ -939,6 +1219,7 @@ export function EpisodeWorkspacePage() {
             <span className="hidden md:inline">
               提示音: {script.soundEffects ? "开" : "关"}
             </span>
+            <ShortcutKbd keys="S" className="hidden md:inline-flex" />
           </Button>
 
           <StudioThemeToggle />
@@ -958,7 +1239,10 @@ export function EpisodeWorkspacePage() {
               <button
                 type="button"
                 onClick={toggleWechatTheme}
-                title="切换项目内微信聊天界面明暗主题（自动保存）"
+                title={withShortcutTitle(
+                  "切换项目内微信聊天界面明暗主题（自动保存）",
+                  "T",
+                )}
                 aria-label="切换微信明暗主题"
                 className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border bg-background/80 px-2 text-[11px] font-medium text-foreground transition-colors hover:bg-accent"
               >
@@ -968,11 +1252,13 @@ export function EpisodeWorkspacePage() {
                   <Moon className="size-3 shrink-0 text-muted-foreground" />
                 )}
                 <span>{wechatTheme === "light" ? "浅色" : "深色"}</span>
+                <ShortcutKbd keys="T" />
               </button>
 
               <DropdownMenu>
                 <DropdownMenuTrigger
                   aria-label="切换手机边框样式"
+                  title={withShortcutTitle("循环切换手机边框样式", "V")}
                   className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-border bg-background/80 px-2 text-[11px] font-medium text-foreground transition-colors hover:bg-accent"
                 >
                   {activeFrameOption.swatch ? (
@@ -985,6 +1271,7 @@ export function EpisodeWorkspacePage() {
                     <Smartphone className="size-3 shrink-0 text-muted-foreground" />
                   )}
                   <span>{activeFrameOption.label}</span>
+                  <ShortcutKbd keys="V" />
                   <ChevronDown className="size-3 shrink-0 text-muted-foreground" />
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="min-w-44">
@@ -1101,7 +1388,10 @@ export function EpisodeWorkspacePage() {
                         type="button"
                         onPointerDown={(e) => e.stopPropagation()}
                         onClick={handleResetLyricPosition}
-                        title="复位到默认位置 (50%, 78%)"
+                        title={withShortcutTitle(
+                          "复位到默认位置 (50%, 78%)",
+                          "shift+R",
+                        )}
                         className="absolute -bottom-5 left-1/2 -translate-x-1/2 cursor-pointer whitespace-nowrap rounded-full bg-zinc-900/85 px-2 py-0.5 text-[10px] font-medium text-white opacity-0 shadow-sm transition-opacity hover:bg-zinc-800 group-hover:opacity-100"
                       >
                         复位默认
@@ -1120,7 +1410,7 @@ export function EpisodeWorkspacePage() {
                 variant="ghost"
                 size="icon-xs"
                 onClick={togglePlayPause}
-                title={isPlaying ? "暂停" : "播放"}
+                title={withShortcutTitle(isPlaying ? "暂停" : "播放", "space")}
                 aria-label={isPlaying ? "暂停" : "播放"}
               >
                 {isPlaying ? (
@@ -1180,7 +1470,7 @@ export function EpisodeWorkspacePage() {
                 <SelectTrigger
                   size="sm"
                   aria-label="播放倍速"
-                  title="播放倍速"
+                  title="播放倍速 (- / =)"
                   className={cn(
                     "h-6 shrink-0 gap-0.5 border-transparent bg-transparent px-1.5 font-mono-tabular text-[11px] hover:bg-accent",
                     playbackRate === 1
@@ -1207,7 +1497,7 @@ export function EpisodeWorkspacePage() {
                 variant="ghost"
                 size="icon-xs"
                 onClick={toggleMute}
-                title={isMuted ? "取消静音" : "静音"}
+                title={withShortcutTitle(isMuted ? "取消静音" : "静音", "M")}
                 aria-label={isMuted ? "取消静音" : "静音"}
               >
                 {isMuted ? (
@@ -1221,7 +1511,7 @@ export function EpisodeWorkspacePage() {
                 variant="ghost"
                 size="icon-xs"
                 onClick={() => setExportDialogOpen(true)}
-                title="下载 / 导出视频"
+                title={withShortcutTitle("下载 / 导出视频", "E")}
                 aria-label="下载 / 导出视频"
               >
                 <Download className="size-3.5" />
@@ -1234,20 +1524,23 @@ export function EpisodeWorkspacePage() {
         <section className="flex min-h-0 flex-col overflow-hidden bg-background">
           <Tabs
             value={tab}
-            onValueChange={(val) =>
-              setTab(
-                val as "timeline" | "music-prompt" | "characters" | "json",
-              )
-            }
+            onValueChange={(val) => handleSelectTab(val as EpisodeTabId)}
             className="flex min-h-0 flex-1 flex-col"
           >
             <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-4 py-2">
               <TabsList>
-                <TabsTrigger value="timeline">
+                <TabsTrigger
+                  value="timeline"
+                  title={withShortcutTitle("事件时间轴", "alt+1")}
+                >
                   <ListVideo className="size-3" />
                   事件时间轴
+                  <ShortcutKbd keys="alt+1" className="ml-0.5" />
                 </TabsTrigger>
-                <TabsTrigger value="music-prompt">
+                <TabsTrigger
+                  value="music-prompt"
+                  title={withShortcutTitle("音乐", "alt+2")}
+                >
                   <GoogleFlowMusicLogo className="size-3.5" />
                   音乐
                   {(script.audioVersions?.length ?? 0) > 0 && (
@@ -1255,14 +1548,23 @@ export function EpisodeWorkspacePage() {
                       ({script.audioVersions?.length})
                     </span>
                   )}
+                  <ShortcutKbd keys="alt+2" className="ml-0.5" />
                 </TabsTrigger>
-                <TabsTrigger value="characters">
+                <TabsTrigger
+                  value="characters"
+                  title={withShortcutTitle("本集角色", "alt+3")}
+                >
                   <Users className="size-3" />
                   本集角色 ({Object.keys(script.participants).length})
+                  <ShortcutKbd keys="alt+3" className="ml-0.5" />
                 </TabsTrigger>
-                <TabsTrigger value="json">
+                <TabsTrigger
+                  value="json"
+                  title={withShortcutTitle("剧本 JSON", "alt+4")}
+                >
                   <Code2 className="size-3" />
                   剧本 JSON
+                  <ShortcutKbd keys="alt+4" className="ml-0.5" />
                 </TabsTrigger>
               </TabsList>
 
@@ -1280,10 +1582,11 @@ export function EpisodeWorkspacePage() {
                         scrollCueToCenter(cues[activePlaybackCueIdx].key);
                       }
                     }}
-                    title="恢复随视频播放自动滚动"
+                    title={withShortcutTitle("恢复随视频播放自动滚动", "F")}
                   >
                     <LocateFixed className="size-3" />
                     恢复跟随
+                    <ShortcutKbd keys="F" />
                   </Button>
                 )}
                 {statusText && (
@@ -1320,14 +1623,18 @@ export function EpisodeWorkspacePage() {
                   >
                     <SelectTrigger
                       aria-label="筛选时间轴事件"
+                      title="筛选时间轴事件 (1~4)"
                       className="min-w-28"
                     >
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent align="end">
-                      {CUE_FILTER_OPTIONS.map((option) => (
+                      {CUE_FILTER_OPTIONS.map((option, idx) => (
                         <SelectItem key={option.value} value={option.value}>
-                          {option.label}
+                          <span className="inline-flex items-center gap-1.5">
+                            <ShortcutKbd keys={String(idx + 1)} />
+                            <span>{option.label}</span>
+                          </span>
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -1461,7 +1768,7 @@ export function EpisodeWorkspacePage() {
                         seekToSec(cue.time);
                       }}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
+                        if (e.key === "Enter") {
                           e.preventDefault();
                           setAutoFollow(true);
                           seekToSec(cue.time);
@@ -1723,6 +2030,8 @@ export function EpisodeWorkspacePage() {
                   onPersistScript={handlePersistScript}
                   isVideoPlaying={isPlaying}
                   onPauseVideo={handlePauseVideo}
+                  active={tab === "music-prompt"}
+                  auditionSpaceHandlerRef={auditionSpaceHandlerRef}
                 />
               </div>
             </TabsContent>
@@ -1745,6 +2054,7 @@ export function EpisodeWorkspacePage() {
                     await loadAllCharacters();
                     await refreshProjects();
                   }}
+                  active={tab === "characters"}
                 />
               </div>
             </TabsContent>
@@ -1758,8 +2068,16 @@ export function EpisodeWorkspacePage() {
                   <span className="text-xs text-muted-foreground">
                     直接编辑剧本 JSON，点击「应用预览」即可实时刷新左侧手机预览
                   </span>
-                  <Button size="sm" onClick={handleApplyJsonDraft}>
+                  <Button
+                    size="sm"
+                    title={withShortcutTitle("应用修改到预览", "mod+enter")}
+                    onClick={handleApplyJsonDraft}
+                  >
                     应用预览
+                    <ShortcutKbd
+                      keys="mod+enter"
+                      kbdClassName="border-primary-foreground/25 bg-primary-foreground/15 text-primary-foreground"
+                    />
                   </Button>
                 </div>
                 <textarea
