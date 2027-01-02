@@ -1,6 +1,7 @@
 import {
   buildPromptFromStylePreset,
   composeMusicGenerationPrompt,
+  FLOW_MUSIC_NEW_SESSION_URL,
   MUSIC_STYLE_PRESETS,
 } from "@chatbeat/shared";
 import { ChatBeatClient } from "./lib/api.ts";
@@ -174,8 +175,8 @@ async function startNewFlowMusicChat(): Promise<void> {
     return;
   }
 
-  // Fallback: navigate directly to https://www.flowmusic.app/
-  await chrome.tabs.update(tab.id, { url: "https://www.flowmusic.app/" });
+  // Fallback: navigate directly to Flow Music new session page
+  await chrome.tabs.update(tab.id, { url: FLOW_MUSIC_NEW_SESSION_URL });
   await waitForTabComplete(tab.id);
   await new Promise((r) => setTimeout(r, 1200));
 }

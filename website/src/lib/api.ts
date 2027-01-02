@@ -2,6 +2,7 @@ import type {
   CharacterWithUsage,
   EpisodeScript,
   EpisodeSummary,
+  MusicPromptConfig,
   ProjectWithEpisodes,
   ThemeMode,
 } from "@chatbeat/shared";
@@ -235,6 +236,22 @@ export const api = {
         },
       );
       return parseJson<{ ok: boolean; episode?: EpisodeSummary }>(res);
+    },
+
+    async patchMusicPrompt(
+      projectSlug: string,
+      episodeSlug: string,
+      musicPrompt: MusicPromptConfig,
+    ): Promise<{ ok: boolean; musicPrompt: MusicPromptConfig }> {
+      const res = await fetch(
+        `/api/projects/${projectSlug}/episodes/${episodeSlug}/music-prompt`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(musicPrompt),
+        },
+      );
+      return parseJson<{ ok: boolean; musicPrompt: MusicPromptConfig }>(res);
     },
 
     async getAudioVersions(

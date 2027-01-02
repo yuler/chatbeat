@@ -6,6 +6,7 @@ import {
   submitFlowMusicComposer,
   waitForNewFlowMusicAudio,
 } from "./lib/flowMusicAudio.ts";
+import { maybeStartFlowMusicHandoff } from "./lib/flowMusicHandoffRunner.ts";
 import {
   checkFlowMusicSelectorsHealth,
   FLOW_MUSIC_AUDIO_DOWNLOAD_BUTTON_SELECTORS,
@@ -170,3 +171,6 @@ if (!window.__CHATBEAT_FLOWMUSIC_EXT_BOUND__) {
     return active(msg as ContentMessage, sender, sendResponse);
   });
 }
+
+// Auto-trigger 1-round generation & backfill when opened via ChatBeat Studio handoff hash.
+maybeStartFlowMusicHandoff({ fetchAudioAsBase64 });

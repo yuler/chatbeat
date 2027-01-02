@@ -109,6 +109,61 @@ export type ContentMessage =
   | { type: "FETCH_AUDIO_AS_BASE64"; src: string; filename?: string }
   | { type: "TRIGGER_AUDIO_DOWNLOAD"; downloadButtonIndex: number };
 
+export type BackgroundHandoffMessage =
+  | {
+      type: "HANDOFF_LOAD_EPISODE";
+      projectSlug: string;
+      episodeSlug: string;
+      apiUrl?: string;
+      webUrl?: string;
+    }
+  | {
+      type: "HANDOFF_UPLOAD_TRACK";
+      projectSlug: string;
+      episodeSlug: string;
+      apiUrl?: string;
+      track: DetectedAudioTrack;
+      base64?: string;
+      mimeType?: string;
+      filename?: string;
+      styleName?: string;
+      bpm?: number;
+      chatUrl?: string;
+    }
+  | {
+      type: "HANDOFF_OPEN_STUDIO";
+      projectSlug: string;
+      episodeSlug: string;
+      webUrl?: string;
+    };
+
+export type HandoffLoadEpisodeResponse =
+  | {
+      ok: true;
+      title: string;
+      promptText: string;
+      styleName: string;
+      bpm?: number;
+      webUrl: string;
+      apiUrl: string;
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+export type HandoffUploadTrackResponse =
+  | {
+      ok: true;
+      audioVersion: AudioVersion;
+      activated: boolean;
+    }
+  | {
+      ok: false;
+      error: string;
+      needsContentFetch?: boolean;
+    };
+
 export type BatchPauseDecision = "retry" | "skip" | "abort";
 
 export interface BatchStepProgress {

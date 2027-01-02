@@ -1,4 +1,5 @@
 import {
+  buildFlowMusicHandoffUrl,
   getSortedScenes,
   type AudioVersion,
   type ChatMessage,
@@ -8,6 +9,7 @@ import {
 import {
   Check,
   Copy,
+  ExternalLink,
   Loader2,
   Music,
   Pause,
@@ -29,6 +31,9 @@ import { useHotkeys } from "@/hooks/useHotkeys";
 import { api } from "@/lib/api";
 import { withShortcutTitle } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
+
+const BACKFILL_POLL_INTERVAL_MS = 5_000;
+const BACKFILL_POLL_DURATION_MS = 180_000;
 
 export function GoogleFlowMusicLogo({ className }: { className?: string }) {
   return (
@@ -270,8 +275,20 @@ export function MusicPromptPanel({
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [refreshingAudio, setRefreshingAudio] = useState(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [backfillPolling, setBackfillPolling] = useState(false);
+  const pollTimerRef = useRef<number | null>(null);
+  const pollDeadlineRef = useRef<number>(0);
   const scriptRef = useRef(script);
   scriptRef.current = script;
+
+  const stopBackfillPolling = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    pollDeadlineRef.current = 0;
+    setBackfillPolling(false);
+  }, []);
 
   // Standalone audio audition state
   const [auditionId, setAuditionId] = useState<string | null>(null);
@@ -309,7 +326,7 @@ export function MusicPromptPanel({
   const hasLegacyExternalAudio = Boolean(script.audio && !activeVersion);
 
   const handleRefreshAudioVersions = useCallback(
-    async (silent = false) => {
+    async (silent = false): Promise<number> => {
       if (!silent) setRefreshingAudio(true);
       try {
         const remote = await api.episodes.getAudioVersions(projectSlug, episodeSlug);
@@ -337,6 +354,7 @@ export function MusicPromptPanel({
               : {}),
           });
           if (addedVersions.length > 0) {
+            stopBackfillPolling();
             setSyncNotice(`检测到 ${addedVersions.length} 首新回填配乐，已平滑合并到版本列表`);
           } else if (!silent) {
             setSyncNotice("配乐版本列表已同步为最新状态");
@@ -344,18 +362,33 @@ export function MusicPromptPanel({
         } else if (!silent) {
           setSyncNotice("当前已是最新配乐版本");
         }
+        return addedVersions.length;
       } catch (err) {
         if (!silent) {
           setUploadError(
             `刷新配乐版本失败：${err instanceof Error ? err.message : String(err)}`,
           );
         }
+        return 0;
       } finally {
         if (!silent) setRefreshingAudio(false);
       }
     },
-    [projectSlug, episodeSlug, onChangeScript],
+    [projectSlug, episodeSlug, onChangeScript, stopBackfillPolling],
   );
+
+  const startBackfillPolling = useCallback(() => {
+    stopBackfillPolling();
+    pollDeadlineRef.current = Date.now() + BACKFILL_POLL_DURATION_MS;
+    setBackfillPolling(true);
+    pollTimerRef.current = window.setInterval(() => {
+      if (Date.now() >= pollDeadlineRef.current) {
+        stopBackfillPolling();
+        return;
+      }
+      void handleRefreshAudioVersions(true);
+    }, BACKFILL_POLL_INTERVAL_MS);
+  }, [handleRefreshAudioVersions, stopBackfillPolling]);
 
   // Auto-refresh audio versions when user returns to this browser tab (e.g. after extension ingest)
   useEffect(() => {
@@ -377,7 +410,11 @@ export function MusicPromptPanel({
 
   useEffect(() => {
     setSyncNotice(null);
-  }, [projectSlug, episodeSlug]);
+    stopBackfillPolling();
+    return () => {
+      stopBackfillPolling();
+    };
+  }, [projectSlug, episodeSlug, stopBackfillPolling]);
 
   // Stop standalone audition if left video player starts playing
   useEffect(() => {
@@ -682,6 +719,51 @@ export function MusicPromptPanel({
     window.setTimeout(() => setCopiedAll(false), 1800);
   };
 
+  const handleOpenFlowMusic = () => {
+    const handoffUrl = buildFlowMusicHandoffUrl({
+      projectSlug,
+      episodeSlug,
+      webUrl: window.location.origin,
+      autoRun: true,
+    });
+
+    if (fullCombinedPrompt) {
+      void copyTextToClipboard(fullCombinedPrompt);
+      setCopiedAll(true);
+      window.setTimeout(() => setCopiedAll(false), 1800);
+    }
+
+    // Open blank tab synchronously inside the click gesture so popup blockers never trigger.
+    const popup = window.open("about:blank", "_blank");
+    if (popup) {
+      popup.opener = null;
+    }
+
+    startBackfillPolling();
+    setSyncNotice("已打开 Flow Music 新建会话，正在等待扩展自动生成并回填配乐...");
+
+    const configToPersist: MusicPromptConfig = {
+      ...currentConfig,
+      bpm: activeBpm,
+      style: activeStyle,
+      prompt: currentConfig.prompt,
+      lyrics: activeLyricsText,
+    };
+
+    void api.episodes
+      .patchMusicPrompt(projectSlug, episodeSlug, configToPersist)
+      .catch(() => {
+        // Best-effort save before handoff; clipboard fallback is already populated.
+      })
+      .finally(() => {
+        if (popup && !popup.closed) {
+          popup.location.href = handoffUrl;
+        } else {
+          window.open(handoffUrl, "_blank", "noopener,noreferrer");
+        }
+      });
+  };
+
   const handleCopyLyrics = async () => {
     if (!activeLyricsText.trim()) return;
     await copyTextToClipboard(activeLyricsText);
@@ -739,6 +821,13 @@ export function MusicPromptPanel({
         handler: () => void handleCopyAll(),
       },
       {
+        key: "o",
+        noModifiers: true,
+        shift: false,
+        preventDefault: true,
+        handler: () => handleOpenFlowMusic(),
+      },
+      {
         key: "c",
         noModifiers: true,
         shift: true,
@@ -770,30 +859,32 @@ export function MusicPromptPanel({
   );
 
   return (
-    <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-y-auto pr-1 pb-2 xl:grid-cols-[minmax(360px,1fr)_minmax(420px,1.15fr)] xl:overflow-hidden xl:pr-0 xl:pb-0">
-      {/* Section 1: Uploaded Audio Versions (V1 / V2 / V3) */}
-      <section
-        onDragOver={(e) => {
-          e.preventDefault();
-          if (!isDragging) setIsDragging(true);
-        }}
-        onDragLeave={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+    <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-y-auto pr-1 pb-2 xl:grid-cols-[minmax(380px,1fr)_minmax(420px,1.08fr)] xl:overflow-hidden xl:pr-0 xl:pb-0">
+      {/* Left column: Audio versions (top) + Style prompt (bottom, fills remaining space) */}
+      <div className="flex flex-col gap-3 xl:min-h-0">
+        {/* Section 1: Uploaded Audio Versions (V1 / V2 / V3) */}
+        <section
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (!isDragging) setIsDragging(true);
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setIsDragging(false);
+            }
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
             setIsDragging(false);
-          }
-        }}
-        onDrop={(e) => {
-          e.preventDefault();
-          setIsDragging(false);
-          if (e.dataTransfer.files?.length) {
-            void handleUploadFiles(e.dataTransfer.files);
-          }
-        }}
-        className={cn(
-          "flex flex-col gap-2.5 rounded-lg border bg-card p-3.5 transition-colors xl:max-h-full xl:self-start xl:overflow-y-auto",
-          isDragging ? "border-foreground bg-accent/40" : "border-border",
-        )}
-      >
+            if (e.dataTransfer.files?.length) {
+              void handleUploadFiles(e.dataTransfer.files);
+            }
+          }}
+          className={cn(
+            "flex shrink-0 flex-col gap-2.5 rounded-lg border bg-card p-3.5 transition-colors xl:max-h-[48%] xl:overflow-hidden",
+            isDragging ? "border-foreground bg-accent/40" : "border-border",
+          )}
+        >
         <input
           ref={fileInputRef}
           type="file"
@@ -884,10 +975,16 @@ export function MusicPromptPanel({
 
         {syncNotice && (
           <div className="flex items-center justify-between gap-2 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-700 dark:text-emerald-300">
-            <span>{syncNotice}</span>
+            <span className="flex items-center gap-1.5">
+              {backfillPolling && <Loader2 className="size-3 shrink-0 animate-spin" />}
+              {syncNotice}
+            </span>
             <button
               type="button"
-              onClick={() => setSyncNotice(null)}
+              onClick={() => {
+                stopBackfillPolling();
+                setSyncNotice(null);
+              }}
               className="cursor-pointer opacity-70 hover:opacity-100"
             >
               <X className="size-3" />
@@ -935,7 +1032,7 @@ export function MusicPromptPanel({
             </span>
           </button>
         ) : (
-          <div className="space-y-1.5">
+          <div className="min-h-0 space-y-1.5 overflow-y-auto pr-0.5">
             {audioVersions.map((version, idx) => {
               const isActive = activeVersionId === version.id;
               const isAuditioningThis = auditionId === version.id;
@@ -1137,131 +1234,146 @@ export function MusicPromptPanel({
             </div>
           </div>
         )}
-      </section>
+        </section>
 
-      {/* Section 2: Google Flow Music Prompt & Lyrics */}
-      <section className="flex flex-col gap-3 xl:min-h-0 xl:overflow-y-auto xl:pr-1">
-        {/* Header banner with one-click copy */}
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-3.5 py-3">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <GoogleFlowMusicLogo />
-              <span className="text-xs font-semibold text-foreground">
-                Google Flow Music 提示词
-              </span>
-              {activeBpm ? (
-                <Badge variant="secondary" className="font-mono-tabular text-[10px]">
-                  {activeBpm} BPM
+        {/* Section 2: Google Flow Music Style Prompt */}
+        <section className="flex flex-col gap-2.5 rounded-lg border border-border bg-card p-3.5 xl:min-h-0 xl:flex-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <GoogleFlowMusicLogo />
+                <span className="text-xs font-semibold text-foreground">
+                  Google Flow Music 提示词
+                </span>
+                {activeBpm ? (
+                  <Badge variant="secondary" className="font-mono-tabular text-[10px]">
+                    {activeBpm} BPM
+                  </Badge>
+                ) : null}
+                <Badge variant="muted" className="font-mono-tabular text-[10px]">
+                  {formatMinuteSec(script.durationSec)}
                 </Badge>
-              ) : null}
-              <Badge variant="muted" className="font-mono-tabular text-[10px]">
-                {formatMinuteSec(script.durationSec)}
-              </Badge>
+              </div>
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                编辑风格提示词，点击一键复制将自动拼接右侧歌词
+              </p>
             </div>
-            <p className="mt-1 text-[11px] text-muted-foreground">
-              编辑歌曲风格提示词与歌词（歌词默认按 50% 从聊天抽样并支持自由精修押韵）；点击一键复制自动拼接完整提示词
-            </p>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button
+                variant="outline"
+                size="sm"
+                title={withShortcutTitle(
+                  "复制完整提示词并在新标签页打开 Flow Music 新建歌曲",
+                  "O",
+                )}
+                onClick={handleOpenFlowMusic}
+              >
+                <ExternalLink className="size-3.5" />
+                去 Flow Music 新建
+                <ShortcutKbd keys="O" />
+              </Button>
+              <Button
+                size="sm"
+                title={withShortcutTitle("一键复制完整提示词", "C")}
+                onClick={() => void handleCopyAll()}
+              >
+                {copiedAll ? (
+                  <Check className="size-3.5" />
+                ) : (
+                  <Copy className="size-3.5" />
+                )}
+                {copiedAll ? "已复制完整提示词" : "一键复制"}
+                <ShortcutKbd
+                  keys="C"
+                  kbdClassName="border-primary-foreground/25 bg-primary-foreground/15 text-primary-foreground"
+                />
+              </Button>
+            </div>
           </div>
 
+          <div className="flex flex-col gap-1.5 xl:min-h-0 xl:flex-1">
+            <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+              <span>风格提示词（可自由编辑）</span>
+              <span className="font-mono-tabular">
+                {currentConfig.prompt.length} 字符
+              </span>
+            </div>
+            <textarea
+              value={currentConfig.prompt}
+              onChange={(e) =>
+                updateMusicPrompt({
+                  ...currentConfig,
+                  bpm: activeBpm,
+                  style: activeStyle,
+                  prompt: e.target.value,
+                })
+              }
+              rows={6}
+              spellCheck={false}
+              placeholder="在此填写 Google Flow Music 风格提示词（如 BPM、人声质感、配器与氛围）..."
+              className="min-h-[140px] resize-y rounded-md border border-border bg-background/60 p-3 font-mono-tabular text-xs leading-relaxed text-foreground outline-none focus:border-ring xl:min-h-0 xl:flex-1 xl:resize-none"
+            />
+          </div>
+        </section>
+      </div>
+
+      {/* Right column: Full-height Editable Lyrics */}
+      <section className="flex flex-col gap-2.5 rounded-lg border border-border bg-card p-3.5 xl:min-h-0">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <Pencil className="size-3.5 text-muted-foreground" />
+            <span className="font-semibold text-foreground">歌词内容</span>
+            <Badge variant="secondary" className="text-[10px]">
+              {hasCustomLyrics ? "已精修" : "默认 50% 抽样"}
+            </Badge>
+            <span className="font-mono-tabular text-[11px] text-muted-foreground">
+              {lyricsStats.sectionCount} 段 · {lyricsStats.lineCount} 句
+            </span>
+          </div>
           <div className="flex shrink-0 items-center gap-1.5">
             <Button
-              size="sm"
-              title={withShortcutTitle("一键复制完整提示词", "C")}
-              onClick={() => void handleCopyAll()}
+              variant="ghost"
+              size="xs"
+              title="按每场约 50% 从当前聊天重新抽取歌词"
+              onClick={handleResampleLyrics}
             >
-              {copiedAll ? (
-                <Check className="size-3.5" />
+              <RotateCcw className="size-3" />
+              50% 重新抽取
+            </Button>
+            <Button
+              variant="outline"
+              size="xs"
+              disabled={!activeLyricsText.trim()}
+              title={withShortcutTitle("仅复制歌词", "shift+C")}
+              onClick={() => void handleCopyLyrics()}
+            >
+              {copiedLyrics ? (
+                <Check className="size-3" />
               ) : (
-                <Copy className="size-3.5" />
+                <Copy className="size-3" />
               )}
-              {copiedAll ? "已复制完整提示词" : "一键复制"}
-              <ShortcutKbd
-                keys="C"
-                kbdClassName="border-primary-foreground/25 bg-primary-foreground/15 text-primary-foreground"
-              />
+              {copiedLyrics ? "已复制歌词" : "仅复制歌词"}
+              <ShortcutKbd keys="shift+C" />
             </Button>
           </div>
         </div>
 
-        {/* Editable Style Prompt box */}
-        <div className="flex shrink-0 flex-col gap-1.5">
-          <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-            <span>风格提示词（可自由编辑）</span>
-            <span className="font-mono-tabular">
-              {currentConfig.prompt.length} 字符
-            </span>
-          </div>
-          <textarea
-            value={currentConfig.prompt}
-            onChange={(e) =>
-              updateMusicPrompt({
-                ...currentConfig,
-                bpm: activeBpm,
-                style: activeStyle,
-                prompt: e.target.value,
-              })
-            }
-            rows={5}
-            spellCheck={false}
-            placeholder="在此填写 Google Flow Music 风格提示词（如 BPM、人声质感、配器与氛围）..."
-            className="min-h-[112px] resize-none rounded-lg border border-border bg-card p-3 font-mono-tabular text-xs leading-relaxed text-foreground outline-none focus:border-ring"
-          />
-        </div>
-
-        {/* Editable Lyrics (defaults to 50% sampled from chat script) */}
-        <div className="flex flex-col gap-1.5 xl:min-h-0 xl:flex-1">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-            <span className="flex items-center gap-1.5 font-medium text-foreground">
-              <Pencil className="size-3 text-muted-foreground" />
-              歌词内容（{hasCustomLyrics ? "已精修" : "默认 50% 抽样"} · 可编辑）
-            </span>
-            <div className="flex items-center gap-1.5">
-              <span className="font-mono-tabular">
-                {lyricsStats.sectionCount} 段 · {lyricsStats.lineCount} 句
-              </span>
-              <Button
-                variant="ghost"
-                size="xs"
-                title="按每场约 50% 从当前聊天重新抽取歌词"
-                onClick={handleResampleLyrics}
-              >
-                <RotateCcw className="size-3" />
-                50% 重新抽取
-              </Button>
-              <Button
-                variant="outline"
-                size="xs"
-                disabled={!activeLyricsText.trim()}
-                title={withShortcutTitle("仅复制歌词", "shift+C")}
-                onClick={() => void handleCopyLyrics()}
-              >
-                {copiedLyrics ? (
-                  <Check className="size-3" />
-                ) : (
-                  <Copy className="size-3" />
-                )}
-                {copiedLyrics ? "已复制歌词" : "仅复制歌词"}
-                <ShortcutKbd keys="shift+C" />
-              </Button>
-            </div>
-          </div>
-
-          <textarea
-            value={activeLyricsText}
-            onChange={(e) =>
-              updateMusicPrompt({
-                ...currentConfig,
-                bpm: activeBpm,
-                style: activeStyle,
-                lyrics: e.target.value,
-              })
-            }
-            rows={12}
-            spellCheck={false}
-            placeholder="当前剧本暂无可映射的聊天对话内容，也可在此直接编写歌词..."
-            className="min-h-[220px] max-h-[380px] resize-y rounded-lg border border-border bg-card p-3.5 font-mono-tabular text-xs leading-relaxed text-foreground outline-none focus:border-ring xl:max-h-none xl:min-h-[180px] xl:flex-1"
-          />
-        </div>
+        <textarea
+          value={activeLyricsText}
+          onChange={(e) =>
+            updateMusicPrompt({
+              ...currentConfig,
+              bpm: activeBpm,
+              style: activeStyle,
+              lyrics: e.target.value,
+            })
+          }
+          rows={14}
+          spellCheck={false}
+          placeholder="当前剧本暂无可映射的聊天对话内容，也可在此直接编写歌词..."
+          className="min-h-[260px] resize-y rounded-md border border-border bg-background/60 p-3.5 font-mono-tabular text-xs leading-relaxed text-foreground outline-none focus:border-ring xl:min-h-0 xl:flex-1 xl:resize-none"
+        />
       </section>
     </div>
   );

@@ -398,6 +398,11 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       { id: "tab-music-refresh", keys: ["R"], desc: "音乐：刷新配乐版本" },
       { id: "tab-music-copy-all", keys: ["C"], desc: "音乐：一键复制完整提示词" },
       {
+        id: "tab-music-open-flow",
+        keys: ["O"],
+        desc: "音乐：复制并跳转 Flow Music 新建",
+      },
+      {
         id: "tab-music-copy-lyrics",
         keys: ["shift+C"],
         desc: "音乐：仅复制歌词",
