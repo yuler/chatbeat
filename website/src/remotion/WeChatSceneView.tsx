@@ -51,11 +51,14 @@ function computeChatScrollOffset(
     const sender = "senderId" in msg ? participants[msg.senderId] : undefined;
     const h = estimateMessageHeight(msg, isGroup, Boolean(sender?.isSelf), timeSec);
     const localFrame = Math.max(0, frame - Math.round(msg.time * fps));
-    const factor = spring({
-      frame: localFrame,
-      fps,
-      config: { damping: 20, stiffness: 180, mass: 0.8 },
-    });
+    const factor =
+      localFrame >= fps
+        ? 1
+        : spring({
+            frame: localFrame,
+            fps,
+            config: { damping: 20, stiffness: 180, mass: 0.8 },
+          });
     totalContentHeight += h * factor;
   }
 
@@ -160,6 +163,82 @@ export function resolveAvatarFocusForEffect(
   };
 }
 
+const BottomInputBar: React.FC<{ palette: WeChatPalette }> = React.memo(({ palette }) => (
+  <div
+    style={{
+      height: 216,
+      flexShrink: 0,
+      backgroundColor: palette.headerBg,
+      borderTop: `2px solid ${palette.headerBorder}`,
+      padding: "24px 32px 24px",
+      display: "flex",
+      flexDirection: "column",
+      justifyContent: "space-between",
+      boxSizing: "border-box",
+    }}
+  >
+    <div style={{ display: "flex", alignItems: "center", gap: 24 }}>
+      {/* Voice icon */}
+      <svg width="74" height="74" viewBox="0 0 24 24" fill="none" style={{ flexShrink: 0 }}>
+        <circle cx="12" cy="12" r="9.5" stroke={palette.textPrimary} strokeWidth="1.5" />
+        <circle cx="8.6" cy="12" r="1.05" fill={palette.textPrimary} />
+        <path
+          d="M11.1 9.6a3.4 3.4 0 0 1 0 4.8M13.5 7.7a6.2 6.2 0 0 1 0 8.6"
+          stroke={palette.textPrimary}
+          strokeWidth="1.5"
+          strokeLinecap="round"
+        />
+      </svg>
+
+      {/* Text input field */}
+      <div
+        style={{
+          flex: 1,
+          height: 98,
+          borderRadius: 16,
+          backgroundColor: palette.otherBubble,
+        }}
+      />
+
+      {/* Emoji icon */}
+      <svg width="74" height="74" viewBox="0 0 24 24" fill="none" style={{ flexShrink: 0 }}>
+        <circle cx="12" cy="12" r="9.5" stroke={palette.textPrimary} strokeWidth="1.5" />
+        <circle cx="9" cy="10" r="1.15" fill={palette.textPrimary} />
+        <circle cx="15" cy="10" r="1.15" fill={palette.textPrimary} />
+        <path
+          d="M8.5 14.3c1 1.6 2.2 2.3 3.5 2.3s2.5-.7 3.5-2.3"
+          stroke={palette.textPrimary}
+          strokeWidth="1.5"
+          strokeLinecap="round"
+        />
+      </svg>
+
+      {/* Plus icon */}
+      <svg width="74" height="74" viewBox="0 0 24 24" fill="none" style={{ flexShrink: 0 }}>
+        <circle cx="12" cy="12" r="9.5" stroke={palette.textPrimary} strokeWidth="1.5" />
+        <path
+          d="M12 7.8v8.4M7.8 12h8.4"
+          stroke={palette.textPrimary}
+          strokeWidth="1.5"
+          strokeLinecap="round"
+        />
+      </svg>
+    </div>
+
+    <div style={{ display: "flex", justifyContent: "center" }}>
+      <div
+        style={{
+          width: 368,
+          height: 13,
+          borderRadius: 99,
+          backgroundColor: palette.homeIndicator,
+          opacity: 0.85,
+        }}
+      />
+    </div>
+  </div>
+));
+
 export const WeChatSceneView: React.FC<WeChatSceneViewProps> = ({
   scene,
   participants,
@@ -172,6 +251,8 @@ export const WeChatSceneView: React.FC<WeChatSceneViewProps> = ({
 
   const visibleMessages = getVisibleMessages(scene, timeSec);
   const typingLabel = getActiveTypingLabel(scene, timeSec);
+  const typingDotCount = typingLabel ? (Math.floor(timeSec * 3) % 3) + 1 : 1;
+  const voiceWavePhase = Math.floor(timeSec * 4) % 3;
   const isGroup = Boolean(scene.isGroup);
 
   const scrollOffset = computeChatScrollOffset(
@@ -200,6 +281,7 @@ export const WeChatSceneView: React.FC<WeChatSceneViewProps> = ({
         memberCount={scene.memberCount}
         unreadCount={scene.unreadCount}
         typingLabel={typingLabel}
+        typingDotCount={typingDotCount}
         palette={palette}
       />
 
@@ -219,93 +301,33 @@ export const WeChatSceneView: React.FC<WeChatSceneViewProps> = ({
             top: scrollOffset > 0 ? -scrollOffset : undefined,
           }}
         >
-          {visibleMessages.map((msg) => (
-            <MessageBubble
-              key={msg.id}
-              message={msg}
-              participants={participants}
-              isGroup={isGroup}
-              palette={palette}
-              assetBaseUrl={assetBaseUrl}
-            />
-          ))}
+          {visibleMessages.map((msg) => {
+            const rawLocal = Math.max(0, frame - Math.round(msg.time * fps));
+            const enterFrame = rawLocal >= fps ? fps : rawLocal;
+            const showVoiceTranscript =
+              msg.type === "voice" &&
+              Boolean(msg.transcript) &&
+              timeSec >= msg.time + (msg.transcriptDelaySec ?? 0.6);
+            return (
+              <MessageBubble
+                key={msg.id}
+                message={msg}
+                participants={participants}
+                isGroup={isGroup}
+                palette={palette}
+                assetBaseUrl={assetBaseUrl}
+                enterFrame={enterFrame}
+                fps={fps}
+                voiceWavePhase={msg.type === "voice" ? voiceWavePhase : 0}
+                showVoiceTranscript={showVoiceTranscript}
+              />
+            );
+          })}
         </div>
       </div>
 
       {/* Bottom: Authentic WeChat input bar + iOS Home Indicator (moves with page transition) */}
-      <div
-        style={{
-          height: 216,
-          flexShrink: 0,
-          backgroundColor: palette.headerBg,
-          borderTop: `2px solid ${palette.headerBorder}`,
-          padding: "24px 32px 24px",
-          display: "flex",
-          flexDirection: "column",
-          justifyContent: "space-between",
-          boxSizing: "border-box",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 24 }}>
-          {/* Voice icon */}
-          <svg width="74" height="74" viewBox="0 0 24 24" fill="none" style={{ flexShrink: 0 }}>
-            <circle cx="12" cy="12" r="9.5" stroke={palette.textPrimary} strokeWidth="1.5" />
-            <circle cx="8.6" cy="12" r="1.05" fill={palette.textPrimary} />
-            <path
-              d="M11.1 9.6a3.4 3.4 0 0 1 0 4.8M13.5 7.7a6.2 6.2 0 0 1 0 8.6"
-              stroke={palette.textPrimary}
-              strokeWidth="1.5"
-              strokeLinecap="round"
-            />
-          </svg>
-
-          {/* Text input field */}
-          <div
-            style={{
-              flex: 1,
-              height: 98,
-              borderRadius: 16,
-              backgroundColor: palette.otherBubble,
-            }}
-          />
-
-          {/* Emoji icon */}
-          <svg width="74" height="74" viewBox="0 0 24 24" fill="none" style={{ flexShrink: 0 }}>
-            <circle cx="12" cy="12" r="9.5" stroke={palette.textPrimary} strokeWidth="1.5" />
-            <circle cx="9" cy="10" r="1.15" fill={palette.textPrimary} />
-            <circle cx="15" cy="10" r="1.15" fill={palette.textPrimary} />
-            <path
-              d="M8.5 14.3c1 1.6 2.2 2.3 3.5 2.3s2.5-.7 3.5-2.3"
-              stroke={palette.textPrimary}
-              strokeWidth="1.5"
-              strokeLinecap="round"
-            />
-          </svg>
-
-          {/* Plus icon */}
-          <svg width="74" height="74" viewBox="0 0 24 24" fill="none" style={{ flexShrink: 0 }}>
-            <circle cx="12" cy="12" r="9.5" stroke={palette.textPrimary} strokeWidth="1.5" />
-            <path
-              d="M12 7.8v8.4M7.8 12h8.4"
-              stroke={palette.textPrimary}
-              strokeWidth="1.5"
-              strokeLinecap="round"
-            />
-          </svg>
-        </div>
-
-        <div style={{ display: "flex", justifyContent: "center" }}>
-          <div
-            style={{
-              width: 368,
-              height: 13,
-              borderRadius: 99,
-              backgroundColor: palette.homeIndicator,
-              opacity: 0.85,
-            }}
-          />
-        </div>
-      </div>
+      <BottomInputBar palette={palette} />
     </div>
   );
 };

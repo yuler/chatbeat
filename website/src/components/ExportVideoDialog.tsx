@@ -1,10 +1,13 @@
 import {
   AlertCircle,
   CheckCircle2,
+  Clock,
+  Cpu,
   Download,
   Film,
   Loader2,
   RotateCcw,
+  Zap,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -29,6 +32,22 @@ interface ExportVideoDialogProps {
   fps: number;
   durationSec: number;
   onSaveBeforeExport: () => Promise<void>;
+}
+
+function formatDurationSec(ms?: number): string {
+  if (ms === undefined || ms <= 0) return "0.0s";
+  const sec = ms / 1000;
+  if (sec < 60) return `${sec.toFixed(1)}s`;
+  const mins = Math.floor(sec / 60);
+  const rem = sec - mins * 60;
+  return `${mins}m ${rem.toFixed(0)}s`;
+}
+
+function formatEncoderLabel(encoder?: string): string {
+  if (!encoder) return "";
+  if (encoder === "videotoolbox") return "VideoToolbox 硬编";
+  if (encoder === "x264") return "x264 veryfast";
+  return encoder;
 }
 
 export function ExportVideoDialog({
@@ -95,7 +114,7 @@ export function ExportVideoDialog({
           setPhase("error");
           setErrorText(err instanceof Error ? err.message : String(err));
         }
-      }, 450);
+      }, 350);
     } catch (err) {
       stopPolling();
       setPhase("error");
@@ -145,7 +164,7 @@ export function ExportVideoDialog({
 
   const progress =
     phase === "saving"
-      ? 5
+      ? 2
       : phase === "done"
         ? 100
         : Math.max(0, Math.min(100, job?.progress ?? 0));
@@ -160,6 +179,37 @@ export function ExportVideoDialog({
           : phase === "error"
             ? "视频导出失败"
             : job?.message || "正在启动 Remotion 渲染...";
+
+  const showLiveMetrics =
+    phase === "rendering" &&
+    job &&
+    job.status === "running" &&
+    (job.renderFps || job.elapsedMs || job.etaMs);
+
+  const showBadges =
+    job &&
+    (job.bundleCacheHit !== undefined ||
+      job.browserReused !== undefined ||
+      Boolean(job.encoder));
+
+  const timingParts: string[] = [];
+  if (phase === "done" && job) {
+    if (job.totalMs !== undefined && job.totalMs > 0) {
+      timingParts.push(`总耗时 ${formatDurationSec(job.totalMs)}`);
+    }
+    if (job.bundleMs !== undefined) {
+      timingParts.push(
+        `打包 ${formatDurationSec(job.bundleMs)}${job.bundleCacheHit ? " (缓存)" : ""}`,
+      );
+    }
+    if (job.renderMs !== undefined && job.renderMs > 0) {
+      const fpsStr = job.renderFps ? ` @ ${job.renderFps.toFixed(1)} fps` : "";
+      timingParts.push(`渲染 ${formatDurationSec(job.renderMs)}${fpsStr}`);
+    }
+    if (job.muxMs !== undefined && job.muxMs > 0) {
+      timingParts.push(`音轨 ${formatDurationSec(job.muxMs)}`);
+    }
+  }
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -201,8 +251,52 @@ export function ExportVideoDialog({
               />
             </div>
 
+            {showLiveMetrics && (
+              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono-tabular text-[11px] text-muted-foreground">
+                <span className="flex items-center gap-1">
+                  <Zap className="size-3 text-amber-500" />
+                  {job.renderFps ? `${job.renderFps.toFixed(1)} fps` : "—"}
+                </span>
+                <span className="flex items-center gap-1">
+                  <Clock className="size-3" />
+                  已用 {formatDurationSec(job.elapsedMs)}
+                  {job.etaMs && job.etaMs > 0
+                    ? ` · 剩余约 ${formatDurationSec(job.etaMs)}`
+                    : ""}
+                </span>
+              </div>
+            )}
+
+            {showBadges && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[10px]">
+                {job.bundleCacheHit !== undefined && (
+                  <span className="inline-flex items-center rounded border border-border bg-background px-1.5 py-0.5 text-muted-foreground">
+                    {job.bundleCacheHit ? "打包缓存命中" : "已重建打包缓存"}
+                  </span>
+                )}
+                {job.browserReused && (
+                  <span className="inline-flex items-center rounded border border-border bg-background px-1.5 py-0.5 text-muted-foreground">
+                    复用渲染器
+                  </span>
+                )}
+                {job.encoder && (
+                  <span className="inline-flex items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 text-muted-foreground">
+                    <Cpu className="size-2.5" />
+                    {formatEncoderLabel(job.encoder)}
+                    {job.concurrency ? ` · ${job.concurrency} 并发` : ""}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {phase === "done" && timingParts.length > 0 && (
+              <div className="mt-2.5 rounded-md border border-border/80 bg-background/70 px-2.5 py-1.5 font-mono-tabular text-[11px] text-muted-foreground">
+                {timingParts.join(" · ")}
+              </div>
+            )}
+
             {phase === "done" && job?.outputRelativePath && (
-              <div className="mt-2.5 truncate rounded-md border border-border bg-background px-2.5 py-1.5 font-mono-tabular text-[11px] text-muted-foreground">
+              <div className="mt-2 truncate rounded-md border border-border bg-background px-2.5 py-1.5 font-mono-tabular text-[11px] text-muted-foreground">
                 {job.outputRelativePath}
               </div>
             )}

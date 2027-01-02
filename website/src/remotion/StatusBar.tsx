@@ -7,7 +7,7 @@ interface StatusBarProps {
   palette: WeChatPalette;
 }
 
-export const StatusBar: React.FC<StatusBarProps> = ({
+export const StatusBar: React.FC<StatusBarProps> = React.memo(({
   timeText = "02:47",
   battery = 14,
   palette,
@@ -119,4 +119,4 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       </div>
     </div>
   );
-};
+});

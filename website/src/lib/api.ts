@@ -12,13 +12,35 @@ export interface RenderJobStatus {
   id: string;
   projectSlug: string;
   episodeSlug: string;
-  status: "running" | "done" | "error" | "cancelled";
-  stage: "preparing" | "bundling" | "rendering" | "encoding" | "done";
+  status: "queued" | "running" | "done" | "error" | "cancelled";
+  stage:
+    | "queued"
+    | "preparing"
+    | "bundling"
+    | "rendering"
+    | "encoding"
+    | "muxing"
+    | "done";
+  queuePosition?: number;
   progress: number;
   message: string;
   outputRelativePath: string;
   downloadUrl?: string;
   error?: string;
+  renderedFrames?: number;
+  totalFrames?: number;
+  renderFps?: number;
+  elapsedMs?: number;
+  etaMs?: number;
+  bundleCacheHit?: boolean;
+  browserReused?: boolean;
+  encoder?: string;
+  concurrency?: number;
+  bundleMs?: number;
+  initMs?: number;
+  renderMs?: number;
+  muxMs?: number;
+  totalMs?: number;
 }
 
 async function parseJson<T>(res: Response): Promise<T> {

@@ -99,6 +99,13 @@ func New(opts Options) *Server {
 	}
 }
 
+// Close releases background resources (such as the warm Remotion render worker).
+func (s *Server) Close() {
+	if s.renders != nil {
+		s.renders.Close()
+	}
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	if strings.HasPrefix(path, "/api/") {
@@ -765,7 +772,14 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err)
 			return
 		}
-		job, err := s.renders.Start(s.store, projectSlug, episodeSlug)
+		var opts RenderOptions
+		if r.Body != nil {
+			if err := readJSONBody(r, &opts); err != nil {
+				writeError(w, err)
+				return
+			}
+		}
+		job, err := s.renders.Start(s.store, projectSlug, episodeSlug, opts)
 		if err != nil {
 			writeError(w, err)
 			return

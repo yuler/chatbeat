@@ -38,7 +38,7 @@ func (e *ExitError) Error() string {
 }
 
 // RenderRunner executes an episode render (injectable for tests).
-type RenderRunner func(st *store.Store, ref *store.EpisodeRef, fps int, stdout, stderr io.Writer) error
+type RenderRunner func(st *store.Store, ref *store.EpisodeRef, opts server.RenderOptions, stdout, stderr io.Writer) error
 
 // App encapsulates CLI IO, global flags, and dependencies.
 type App struct {
@@ -72,8 +72,8 @@ func NewDefaultApp() *App {
 	}
 }
 
-func defaultRenderRunner(st *store.Store, ref *store.EpisodeRef, fps int, stdout, stderr io.Writer) error {
-	return server.RenderEpisodeSync(st, ref, fps, stdout, stderr)
+func defaultRenderRunner(st *store.Store, ref *store.EpisodeRef, opts server.RenderOptions, stdout, stderr io.Writer) error {
+	return server.RenderEpisodeSync(st, ref, opts, stdout, stderr)
 }
 
 func (a *App) useJSON() bool {

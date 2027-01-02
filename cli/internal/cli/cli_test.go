@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"chatbeat/cli/internal/server"
 	"chatbeat/cli/internal/store"
 	"chatbeat/cli/internal/version"
 )
@@ -89,20 +90,26 @@ func TestCLI_EndToEndAndConfirmationGuard(t *testing.T) {
 		t.Fatalf("script set --yes failed (%d): %s", code, out)
 	}
 
-	// 7. episode render invokes injected runner
+	// 7. episode render invokes injected runner with normalized options
 	var renderedRef string
-	var renderedFPS int
-	mockRender := func(st *store.Store, ref *store.EpisodeRef, fps int, stdout, stderr io.Writer) error {
+	var renderedOpts server.RenderOptions
+	mockRender := func(st *store.Store, ref *store.EpisodeRef, opts server.RenderOptions, stdout, stderr io.Writer) error {
 		renderedRef = ref.String()
-		renderedFPS = fps
+		renderedOpts = opts
 		return nil
 	}
-	code, out, _ = runCLI(t, root, "", false, mockRender, "episode", "render", "ep-1", "--fps", "60")
+	code, out, _ = runCLI(t, root, "", false, mockRender, "episode", "render", "ep-1", "--fps", "60", "--concurrency", "8", "--encoder", "x264", "--no-cache")
 	if code != ExitOK {
 		t.Fatalf("episode render failed (%d): %s", code, out)
 	}
-	if renderedRef != "office/ep-1" || renderedFPS != 60 {
-		t.Fatalf("unexpected render call: ref=%s fps=%d", renderedRef, renderedFPS)
+	if renderedRef != "office/ep-1" || renderedOpts.FPS != 60 || renderedOpts.Concurrency != 8 || renderedOpts.Encoder != "x264" || !renderedOpts.NoCache {
+		t.Fatalf("unexpected render call: ref=%s opts=%+v", renderedRef, renderedOpts)
+	}
+
+	// Invalid encoder rejected cleanly
+	code, _, _ = runCLI(t, root, "", false, mockRender, "episode", "render", "ep-1", "--encoder", "bogus")
+	if code != ExitGeneralError {
+		t.Fatalf("expected error for invalid encoder, got code=%d", code)
 	}
 
 	// 8. episode audio add + delete guard

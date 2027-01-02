@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"chatbeat/cli/internal/model"
+	"chatbeat/cli/internal/server"
 	"chatbeat/cli/internal/store"
 )
 
@@ -523,11 +524,23 @@ func newEpisodeAudioAddCmd(a *App) *cobra.Command {
 
 func newEpisodeRenderCmd(a *App) *cobra.Command {
 	var fps int
+	var concurrency int
+	var encoder string
+	var noCache bool
 	cmd := &cobra.Command{
 		Use:   "render <ref>",
-		Short: "Render an episode to out.mp4 via website/scripts/render.ts",
+		Short: "Render an episode to MP4 via cached Remotion renderer + FFmpeg mux",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			opts, err := (server.RenderOptions{
+				FPS:         fps,
+				Concurrency: concurrency,
+				Encoder:     encoder,
+				NoCache:     noCache,
+			}).Normalize()
+			if err != nil {
+				return err
+			}
 			st, err := a.store()
 			if err != nil {
 				return err
@@ -545,7 +558,7 @@ func newEpisodeRenderCmd(a *App) *cobra.Command {
 			if a.useJSON() {
 				renderOut = a.Stderr
 			}
-			if err := runner(st, ref, fps, renderOut, a.Stderr); err != nil {
+			if err := runner(st, ref, opts, renderOut, a.Stderr); err != nil {
 				return fmt.Errorf("render %s failed: %w", ref.String(), err)
 			}
 			outPath := st.RenderOutputPath(ref.ProjectSlug, ref.EpisodeSlug)
@@ -559,5 +572,8 @@ func newEpisodeRenderCmd(a *App) *cobra.Command {
 		},
 	}
 	cmd.Flags().IntVar(&fps, "fps", 0, "Optional FPS override")
+	cmd.Flags().IntVar(&concurrency, "concurrency", 0, "Optional Remotion browser tab concurrency (default: auto)")
+	cmd.Flags().StringVar(&encoder, "encoder", "auto", "Video encoder: auto, videotoolbox, or x264")
+	cmd.Flags().BoolVar(&noCache, "no-cache", false, "Bypass Remotion bundle disk cache and rebuild")
 	return cmd
 }

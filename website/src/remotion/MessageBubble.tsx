@@ -1,5 +1,5 @@
 import React from "react";
-import { Img, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
+import { Img, interpolate, spring } from "remotion";
 import type { ChatMessage, Participant } from "@chatbeat/shared";
 import { Avatar } from "./Avatar";
 import { WECHAT_FONT_STACK, type WeChatPalette } from "./theme";
@@ -78,25 +78,34 @@ interface MessageBubbleProps {
   isGroup: boolean;
   palette: WeChatPalette;
   assetBaseUrl: string;
+  /** Local frames elapsed since message appeared (clamped once entrance spring settles for React.memo) */
+  enterFrame: number;
+  fps: number;
+  /** Voice wave animation phase (0 | 1 | 2); only varies for voice messages */
+  voiceWavePhase: number;
+  /** Whether voice transcript is currently expanded */
+  showVoiceTranscript: boolean;
 }
 
-export const MessageBubble: React.FC<MessageBubbleProps> = ({
+export const MessageBubble: React.FC<MessageBubbleProps> = React.memo(({
   message,
   participants,
   isGroup,
   palette,
   assetBaseUrl,
+  enterFrame,
+  fps,
+  voiceWavePhase,
+  showVoiceTranscript,
 }) => {
-  const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
-  const timeSec = frame / fps;
-  const localFrame = Math.max(0, frame - Math.round(message.time * fps));
-
-  const enter = spring({
-    frame: localFrame,
-    fps,
-    config: { damping: 16, stiffness: 230, mass: 0.72 },
-  });
+  const enter =
+    enterFrame >= fps
+      ? 1
+      : spring({
+          frame: enterFrame,
+          fps,
+          config: { damping: 16, stiffness: 230, mass: 0.72 },
+        });
 
   const opacity = interpolate(enter, [0, 0.35, 1], [0, 1, 1]);
   const translateY = interpolate(enter, [0, 1], [34, 0]);
@@ -461,10 +470,8 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
           {/* VOICE */}
           {message.type === "voice" && (() => {
             const bubbleWidth = Math.min(540, Math.max(210, 170 + message.durationSec * 7));
-            const wavePhase = Math.floor((frame / fps) * 4) % 3;
-            const showTranscript =
-              Boolean(message.transcript) &&
-              timeSec >= message.time + (message.transcriptDelaySec ?? 0.6);
+            const wavePhase = voiceWavePhase;
+            const showTranscript = showVoiceTranscript;
 
             return (
               <div
@@ -582,4 +589,4 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
       )}
     </div>
   );
-};
+});

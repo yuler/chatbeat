@@ -42,6 +42,7 @@ func newServeCmd(a *App) *cobra.Command {
 				StaticDir: resolvedStatic,
 				Version:   ver,
 			})
+			defer handler.Close()
 
 			httpServer := &http.Server{
 				Addr:              addr,

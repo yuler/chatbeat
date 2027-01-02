@@ -1,5 +1,4 @@
 import React from "react";
-import { useCurrentFrame, useVideoConfig } from "remotion";
 import { WECHAT_FONT_STACK, type WeChatPalette } from "./theme";
 
 interface NavBarProps {
@@ -8,21 +7,20 @@ interface NavBarProps {
   memberCount?: number;
   unreadCount?: number;
   typingLabel?: string | null;
+  typingDotCount?: number;
   palette: WeChatPalette;
 }
 
-export const NavBar: React.FC<NavBarProps> = ({
+export const NavBar: React.FC<NavBarProps> = React.memo(({
   title,
   isGroup,
   memberCount,
   unreadCount,
   typingLabel,
+  typingDotCount = 1,
   palette,
 }) => {
-  const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
-
-  const dots = ".".repeat((Math.floor((frame / fps) * 3) % 3) + 1);
+  const dots = ".".repeat(typingDotCount);
   const displayTitle = typingLabel
     ? `${typingLabel.replace(/\.+$/, "")}${dots}`
     : isGroup && memberCount
@@ -110,4 +108,4 @@ export const NavBar: React.FC<NavBarProps> = ({
       </div>
     </div>
   );
-};
+});

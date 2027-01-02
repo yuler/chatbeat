@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useMemo } from "react";
 import {
   AbsoluteFill,
   Audio,
@@ -41,6 +41,8 @@ export interface ChatBeatCompositionProps {
   charactersBaseUrl?: string;
   /** Base URL for episode assets; defaults to Remotion staticFile("projects/<project>/episodes/<slug>") */
   episodeBaseUrl?: string;
+  /** Skip mounting Remotion <Audio> elements when audio is muxed externally via FFmpeg */
+  skipAudio?: boolean;
 }
 
 function getTransitionDurationSec(mode: ResolvedSceneTransition): number {
@@ -118,23 +120,37 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
   characters,
   charactersBaseUrl,
   episodeBaseUrl,
+  skipAudio = false,
 }) => {
   const frame = useCurrentFrame();
   const { fps, height } = useVideoConfig();
   const timeSec = frame / fps;
 
   const palette = WECHAT_THEMES[script.theme] ?? WECHAT_THEMES.light;
-  const defaultStorageBase = staticFile("").replace(/\/+$/, "");
+  const defaultStorageBase = useMemo(
+    () => staticFile("").replace(/\/+$/, ""),
+    [],
+  );
   const assetBaseUrl = episodeBaseUrl ?? defaultStorageBase;
   const resolvedCharactersBaseUrl = charactersBaseUrl ?? defaultStorageBase;
-  const participants = resolveParticipants(
-    script.participants,
-    characters,
-    resolvedCharactersBaseUrl,
+  const participants = useMemo(
+    () =>
+      resolveParticipants(
+        script.participants,
+        characters,
+        resolvedCharactersBaseUrl,
+      ),
+    [script.participants, characters, resolvedCharactersBaseUrl],
   );
-  const scenes = getSortedScenes(script);
-  const resolvedTransitions = resolveSceneTransitions(scenes, script.slug);
-  const resolvedLyricStyles = resolveLyricStyles(script.lyrics, script.slug);
+  const scenes = useMemo(() => getSortedScenes(script), [script]);
+  const resolvedTransitions = useMemo(
+    () => resolveSceneTransitions(scenes, script.slug),
+    [scenes, script.slug],
+  );
+  const resolvedLyricStyles = useMemo(
+    () => resolveLyricStyles(script.lyrics, script.slug),
+    [script.lyrics, script.slug],
+  );
   const activeIdx = getSceneIndexAtTime(scenes, timeSec);
   const activeScene = scenes[activeIdx];
   const prevScene = activeIdx > 0 ? scenes[activeIdx - 1] : null;
@@ -178,20 +194,34 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
   const bpm = script.musicPrompt?.bpm ?? 120;
   const fx = evaluateCameraEffects(activeEffects, frame);
 
-  const audioSrc = script.audio
-    ? script.audio.startsWith("http")
-      ? script.audio
-      : `${assetBaseUrl}/${script.audio}`
-    : null;
+  const audioSrc =
+    !skipAudio && script.audio
+      ? script.audio.startsWith("http")
+        ? script.audio
+        : `${assetBaseUrl}/${script.audio}`
+      : null;
 
-  // Collect SFX trigger frames for send/receive message bubbles
-  const sfxEvents: Array<{
-    frame: number;
-    isSelf: boolean;
-    key: string;
-    ducked: boolean;
-  }> = [];
-  if (script.soundEffects) {
+  const sfxBaseUrl = useMemo(
+    () => (episodeBaseUrl ? episodeBaseUrl.replace(/\/+$/, "") : ""),
+    [episodeBaseUrl],
+  );
+
+  // Collect SFX trigger frames for send/receive message bubbles (skipped when muxed externally)
+  const sfxEvents = useMemo(() => {
+    if (skipAudio || !script.soundEffects) {
+      return [] as Array<{
+        frame: number;
+        isSelf: boolean;
+        key: string;
+        ducked: boolean;
+      }>;
+    }
+    const events: Array<{
+      frame: number;
+      isSelf: boolean;
+      key: string;
+      ducked: boolean;
+    }> = [];
     for (const scene of scenes) {
       for (const msg of scene.messages) {
         if (
@@ -209,7 +239,7 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
             lyricAtMsg?.intensity === "chorus" ||
             lyricAtMsg?.intensity === "drop" ||
             effectsAtMsg.some((item) => item.effect.type === "beat-pulse");
-          sfxEvents.push({
+          events.push({
             frame: triggerFrame,
             isSelf,
             key: `${scene.id}-${msg.id}`,
@@ -218,7 +248,8 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
         }
       }
     }
-  }
+    return events;
+  }, [skipAudio, script.soundEffects, scenes, participants, fps, script.lyrics, script.effects]);
 
   const getSceneTransforms = (): {
     prevStyle: React.CSSProperties;
@@ -501,14 +532,16 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
       {audioSrc && <Audio src={audioSrc} />}
 
       {/* Optional WeChat ding-dong SFX (ducked during chorus/drop/beat-pulse) */}
-      {sfxEvents.map((ev) => (
-        <Sequence key={ev.key} from={ev.frame} durationInFrames={Math.round(fps * 0.45)}>
-          <Audio
-            src={staticFile(ev.isSelf ? "sfx/send.wav" : "sfx/receive.wav")}
-            volume={ev.ducked ? 0.1 : 0.32}
-          />
-        </Sequence>
-      ))}
+      {!skipAudio &&
+        sfxEvents.map((ev) => {
+          const rel = ev.isSelf ? "sfx/send.wav" : "sfx/receive.wav";
+          const src = sfxBaseUrl ? `${sfxBaseUrl}/${rel}` : staticFile(rel);
+          return (
+            <Sequence key={ev.key} from={ev.frame} durationInFrames={Math.round(fps * 0.45)}>
+              <Audio src={src} volume={ev.ducked ? 0.1 : 0.32} />
+            </Sequence>
+          );
+        })}
 
       {/* Main animated phone container (driven by restrained script.effects) */}
       <div
