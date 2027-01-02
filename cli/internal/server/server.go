@@ -15,6 +15,7 @@ import (
 
 	"chatbeat/cli/internal/model"
 	"chatbeat/cli/internal/store"
+	"chatbeat/cli/internal/version"
 )
 
 var (
@@ -72,7 +73,8 @@ const maxAudioUploadBytes = 100 * 1024 * 1024
 // Options configures the HTTP server.
 type Options struct {
 	Store     *store.Store
-	StaticDir string // Optional directory (e.g. website/dist) for standalone SPA serving
+	StaticDir string       // Optional directory (e.g. website/dist) for standalone SPA serving
+	Version   version.Info // Optional version metadata (defaults to version.Current())
 }
 
 // Server serves Chatbeat's /api/* endpoints and optional static files.
@@ -80,14 +82,20 @@ type Server struct {
 	store     *store.Store
 	renders   *RenderManager
 	staticDir string
+	version   version.Info
 }
 
 // New constructs a Server handler.
 func New(opts Options) *Server {
+	ver := opts.Version
+	if ver.Version == "" {
+		ver = version.Current()
+	}
 	return &Server{
 		store:     opts.Store,
 		renders:   NewRenderManager(),
 		staticDir: opts.StaticDir,
+		version:   ver,
 	}
 }
 
@@ -212,7 +220,11 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request) {
 	method := r.Method
 
 	if method == http.MethodGet && urlPath == "/api/health" {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":          true,
+			"version":     s.version.Version,
+			"versionInfo": s.version,
+		})
 		return
 	}
 

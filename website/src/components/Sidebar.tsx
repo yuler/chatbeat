@@ -1,5 +1,11 @@
-import type { EpisodeSummary, ProjectWithEpisodes } from "@chatbeat/shared";
 import {
+  type EpisodeSummary,
+  type ProjectWithEpisodes,
+  formatVersionCopyText,
+  formatVersionSummaryLines,
+} from "@chatbeat/shared";
+import {
+  Check,
   Copy,
   Film,
   FolderKanban,
@@ -10,7 +16,7 @@ import {
   Trash2,
   Users,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ProjectSwitcher } from "@/components/ProjectSwitcher";
 import { Button } from "@/components/ui/button";
 import {
@@ -33,8 +39,10 @@ import {
   toggleShortcutHelpOpen,
   useShowKbdHints,
 } from "@/hooks/useShortcutStore";
+import { api } from "@/lib/api";
 import { withShortcutTitle } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
+import { WEBSITE_VERSION, WEBSITE_VERSION_INFO } from "@/lib/version";
 
 interface SidebarProps {
   projects: ProjectWithEpisodes[];
@@ -85,6 +93,56 @@ export function Sidebar({
   const [renameDraft, setRenameDraft] = useState("");
   const [renaming, setRenaming] = useState(false);
   const [showKbd, setShowKbd] = useShowKbdHints();
+  const [apiVersion, setApiVersion] = useState<string | null>(null);
+  const [copiedVersion, setCopiedVersion] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void api
+      .health()
+      .then((res) => {
+        if (!active) return;
+        setApiVersion(res.version?.trim() || null);
+      })
+      .catch(() => {
+        if (!active) return;
+        setApiVersion(null);
+      });
+    return () => {
+      active = false;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const versionTooltipLines = formatVersionSummaryLines(
+    "Website",
+    WEBSITE_VERSION_INFO,
+    apiVersion,
+  );
+  const versionCopyText = formatVersionCopyText(
+    "Website",
+    WEBSITE_VERSION_INFO,
+    apiVersion,
+  );
+
+  const handleCopyVersion = async () => {
+    try {
+      await navigator.clipboard.writeText(versionCopyText);
+      setCopiedVersion(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedVersion(false);
+        copyTimerRef.current = null;
+      }, 1500);
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  };
 
   const openRenameDialog = (ep: EpisodeSummary) => {
     setRenamingEp(ep);
@@ -321,6 +379,43 @@ export function Sidebar({
           >
             KBD
           </button>
+        </div>
+
+        <div className="group/ver relative pt-1">
+          <button
+            type="button"
+            onClick={() => void handleCopyVersion()}
+            title={`${versionCopyText}\n点击复制版本信息`}
+            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1 text-[10px] text-muted-foreground/75 transition-colors hover:bg-sidebar-accent/50 hover:text-foreground"
+          >
+            <span className="truncate font-mono">{WEBSITE_VERSION}</span>
+            <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-muted-foreground/70 group-hover/ver:text-foreground">
+              {copiedVersion ? (
+                <>
+                  <Check className="size-3 text-emerald-500" />
+                  <span className="text-emerald-500">已复制</span>
+                </>
+              ) : (
+                <Copy className="size-2.5 opacity-0 transition-opacity group-hover/ver:opacity-100" />
+              )}
+            </span>
+          </button>
+
+          <div
+            role="tooltip"
+            className="pointer-events-none invisible absolute right-1 bottom-full left-1 z-30 mb-1.5 rounded-md border border-border bg-popover px-2.5 py-2 text-[11px] text-popover-foreground opacity-0 shadow-md transition-opacity duration-150 group-hover/ver:visible group-hover/ver:opacity-100"
+          >
+            <div className="space-y-0.5 font-mono text-[10px] leading-relaxed">
+              {versionTooltipLines.map((line) => (
+                <div key={line} className="truncate">
+                  {line}
+                </div>
+              ))}
+            </div>
+            <div className="mt-1 border-t border-border/60 pt-1 text-[10px] text-muted-foreground">
+              点击复制版本信息
+            </div>
+          </div>
         </div>
       </div>
 

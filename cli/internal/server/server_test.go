@@ -11,6 +11,7 @@ import (
 
 	"chatbeat/cli/internal/model"
 	"chatbeat/cli/internal/store"
+	"chatbeat/cli/internal/version"
 )
 
 func TestHTTPAPI_CRUDAndScriptFlow(t *testing.T) {
@@ -21,7 +22,17 @@ func TestHTTPAPI_CRUDAndScriptFlow(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
-	srv := New(Options{Store: st})
+	srv := New(Options{
+		Store: st,
+		Version: version.Info{
+			Version: "v0.1.0",
+			Mode:    "build",
+			Tag:     "v0.1.0",
+			Branch:  "main",
+			Commit:  "bada809",
+			Dirty:   false,
+		},
+	})
 	ts := httptest.NewServer(srv)
 	t.Cleanup(ts.Close)
 
@@ -30,7 +41,18 @@ func TestHTTPAPI_CRUDAndScriptFlow(t *testing.T) {
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("health check failed: %v, status=%v", err, resp)
 	}
+	var healthResp struct {
+		OK          bool         `json:"ok"`
+		Version     string       `json:"version"`
+		VersionInfo version.Info `json:"versionInfo"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&healthResp); err != nil {
+		t.Fatalf("decode health: %v", err)
+	}
 	resp.Body.Close()
+	if !healthResp.OK || healthResp.Version != "v0.1.0" || healthResp.VersionInfo.Commit != "bada809" {
+		t.Fatalf("unexpected health payload: %+v", healthResp)
+	}
 
 	// 2. Create project
 	resp, err = http.Post(ts.URL+"/api/projects", "application/json", bytes.NewBufferString(`{"name":"Test Proj","slug":"proj-1"}`))

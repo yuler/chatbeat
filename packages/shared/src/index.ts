@@ -1,6 +1,7 @@
 export * from "./schema";
 export * from "./musicPresets";
 export * from "./flowMusicHandoff";
+export * from "./version";
 
 import type {
   CameraEffect,

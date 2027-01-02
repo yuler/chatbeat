@@ -2,6 +2,7 @@ import {
   buildPromptFromStylePreset,
   composeMusicGenerationPrompt,
   FLOW_MUSIC_NEW_SESSION_URL,
+  formatVersionCopyText,
   MUSIC_STYLE_PRESETS,
 } from "@chatbeat/shared";
 import { ChatBeatClient } from "./lib/api.ts";
@@ -11,6 +12,7 @@ import {
   parseBoundTabIdFromSearch,
 } from "./lib/sidePanelState.ts";
 import { loadPrefs, savePrefs } from "./lib/storage.ts";
+import { EXTENSION_VERSION, EXTENSION_VERSION_INFO } from "./lib/version.ts";
 import type {
   AudioVersion,
   BatchPauseDecision,
@@ -28,6 +30,7 @@ import type {
 
 // ─── DOM Elements ────────────────────────────────────────────────────────────
 
+const elExtVersion = document.getElementById("ext-version") as HTMLButtonElement;
 const elApiStatus = document.getElementById("api-status") as HTMLElement;
 const btnRefresh = document.getElementById("btn-refresh") as HTMLButtonElement;
 const btnSettings = document.getElementById("btn-settings") as HTMLButtonElement;
@@ -87,8 +90,15 @@ let pauseDecisionResolver: ((decision: BatchPauseDecision) => void) | null = nul
 let auditionAudio: HTMLAudioElement | null = null;
 let auditioningVersionId: string | null = null;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
+let apiVersion: string | null = null;
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
+
+function updateVersionBadge(): void {
+  elExtVersion.textContent = EXTENSION_VERSION;
+  const details = formatVersionCopyText("Extension", EXTENSION_VERSION_INFO, apiVersion);
+  elExtVersion.title = `${details}\n点击复制版本信息`;
+}
 
 function showToast(msg: string, durationMs = 2800): void {
   toastEl.textContent = msg;
@@ -553,10 +563,14 @@ async function refreshAll(): Promise<void> {
   elApiStatus.textContent = "连接中...";
   elApiStatus.className = "status-pill status-checking";
 
-  const ok = await client.health();
-  if (!ok) {
+  const health = await client.healthInfo();
+  apiVersion = health.ok ? (health.version?.trim() || null) : null;
+  updateVersionBadge();
+
+  if (!health.ok) {
     elApiStatus.textContent = "未连接 API";
     elApiStatus.className = "status-pill status-offline";
+    elApiStatus.title = "未连接到 ChatBeat API";
     projects = [];
     renderProjectsAndEpisodes();
     updateEpisodeDependentControls();
@@ -565,6 +579,7 @@ async function refreshAll(): Promise<void> {
 
   elApiStatus.textContent = "已连接";
   elApiStatus.className = "status-pill status-online";
+  elApiStatus.title = apiVersion ? `ChatBeat API (${apiVersion})` : "已连接 ChatBeat API";
 
   try {
     projects = await client.listProjects();
@@ -963,8 +978,19 @@ inputLocalAudio.addEventListener("change", async () => {
 
 // ─── Bootstrap ───────────────────────────────────────────────────────────────
 
+elExtVersion.addEventListener("click", async () => {
+  const copyText = formatVersionCopyText("Extension", EXTENSION_VERSION_INFO, apiVersion);
+  try {
+    await navigator.clipboard.writeText(copyText);
+    showToast("已复制版本信息");
+  } catch {
+    showToast("复制版本信息失败");
+  }
+});
+
 async function init(): Promise<void> {
   connectSidePanelLifecyclePort();
+  updateVersionBadge();
   populateStylePresets();
 
   prefs = await loadPrefs();

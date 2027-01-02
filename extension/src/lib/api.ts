@@ -1,3 +1,4 @@
+import type { ApiHealthResponse } from "@chatbeat/shared";
 import { normalizeBaseUrl, DEFAULT_API_URL } from "./storage.ts";
 import type {
   EpisodeAudioStateResponse,
@@ -50,13 +51,22 @@ export class ChatBeatClient {
     return parsed as T;
   }
 
-  async health(): Promise<boolean> {
+  async healthInfo(): Promise<ApiHealthResponse> {
     try {
-      const data = await this.requestJson<{ ok: boolean }>("/api/health");
-      return Boolean(data?.ok);
+      const data = await this.requestJson<ApiHealthResponse>("/api/health");
+      return {
+        ok: Boolean(data?.ok),
+        version: typeof data?.version === "string" ? data.version : undefined,
+        versionInfo: data?.versionInfo,
+      };
     } catch {
-      return false;
+      return { ok: false };
     }
+  }
+
+  async health(): Promise<boolean> {
+    const res = await this.healthInfo();
+    return res.ok;
   }
 
   async listProjects(): Promise<ProjectListItem[]> {

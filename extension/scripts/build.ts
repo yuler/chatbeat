@@ -1,11 +1,48 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, watch } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import {
+  FALLBACK_VERSION_INFO,
+  resolveManifestNumericVersion,
+  type VersionInfo,
+} from "@chatbeat/shared";
 
 const rootDir = resolve(import.meta.dir, "..");
 const repoRoot = resolve(rootDir, "..");
 const srcDir = resolve(rootDir, "src");
 const publicDir = resolve(rootDir, "public");
 const distDir = resolve(rootDir, "dist");
+const versionScript = resolve(repoRoot, "scripts/version.sh");
+
+function resolveVersionInfo(mode: "dev" | "build"): VersionInfo {
+  try {
+    const raw = execFileSync("bash", [versionScript, "--mode", mode, "--json"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+    });
+    const parsed = JSON.parse(raw) as Partial<VersionInfo>;
+    if (parsed && typeof parsed.version === "string" && parsed.version) {
+      return {
+        version: parsed.version,
+        mode:
+          parsed.mode === "dev" || parsed.mode === "build" || parsed.mode === "override"
+            ? parsed.mode
+            : mode,
+        tag: typeof parsed.tag === "string" ? parsed.tag : "",
+        branch: typeof parsed.branch === "string" ? parsed.branch : "",
+        commit: typeof parsed.commit === "string" ? parsed.commit : "",
+        dirty: Boolean(parsed.dirty),
+      };
+    }
+  } catch {
+    // Fall back below if git/bash is unavailable
+  }
+  return {
+    ...FALLBACK_VERSION_INFO,
+    version: mode,
+    mode,
+  };
+}
 
 function readEnvFileValue(filePath: string, keyName: string): string | null {
   if (!existsSync(filePath)) return null;
@@ -56,12 +93,28 @@ function resolveDefaultWebUrl(): string {
   return "http://localhost:5173";
 }
 
-async function buildOnce(): Promise<boolean> {
+function injectManifestVersion(manifestPath: string, versionInfo: VersionInfo): void {
+  const raw = readFileSync(manifestPath, "utf8");
+  const manifest = JSON.parse(raw) as Record<string, unknown>;
+  const fallbackVersion =
+    typeof manifest.version === "string" && manifest.version ? manifest.version : "0.1.0";
+  const numericSource =
+    versionInfo.mode === "override" ? versionInfo.version : versionInfo.tag;
+
+  manifest.version = resolveManifestNumericVersion(numericSource, fallbackVersion);
+  manifest.version_name = versionInfo.version;
+  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+}
+
+async function buildOnce(versionMode: "dev" | "build"): Promise<boolean> {
   const startedAt = performance.now();
   rmSync(distDir, { recursive: true, force: true });
   mkdirSync(distDir, { recursive: true });
 
   cpSync(publicDir, distDir, { recursive: true });
+
+  const versionInfo = resolveVersionInfo(versionMode);
+  injectManifestVersion(resolve(distDir, "manifest.json"), versionInfo);
 
   const defaultApiUrl = resolveDefaultApiUrl();
   const defaultWebUrl = resolveDefaultWebUrl();
@@ -84,6 +137,8 @@ async function buildOnce(): Promise<boolean> {
       define: {
         __CHATBEAT_DEFAULT_API_URL__: JSON.stringify(defaultApiUrl),
         __CHATBEAT_DEFAULT_WEB_URL__: JSON.stringify(defaultWebUrl),
+        __CHATBEAT_VERSION__: JSON.stringify(versionInfo.version),
+        __CHATBEAT_VERSION_INFO__: JSON.stringify(versionInfo),
       },
     });
 
@@ -98,12 +153,13 @@ async function buildOnce(): Promise<boolean> {
 
   const elapsedMs = Math.round(performance.now() - startedAt);
   const stamp = new Date().toLocaleTimeString();
-  console.log(`[extension] Built dist/ in ${elapsedMs}ms (${stamp})`);
+  console.log(`[extension] Built dist/ (${versionInfo.version}) in ${elapsedMs}ms (${stamp})`);
   return true;
 }
 
 const isWatch = process.argv.includes("--watch");
-const initialOk = await buildOnce();
+const versionMode: "dev" | "build" = isWatch ? "dev" : "build";
+const initialOk = await buildOnce(versionMode);
 
 if (!isWatch) {
   process.exit(initialOk ? 0 : 1);
@@ -115,7 +171,7 @@ let timer: ReturnType<typeof setTimeout> | null = null;
 const scheduleRebuild = () => {
   if (timer) clearTimeout(timer);
   timer = setTimeout(() => {
-    void buildOnce();
+    void buildOnce(versionMode);
   }, 120);
 };
 

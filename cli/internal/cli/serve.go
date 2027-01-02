@@ -36,9 +36,11 @@ func newServeCmd(a *App) *cobra.Command {
 				}
 			}
 
+			ver := a.versionInfo()
 			handler := server.New(server.Options{
 				Store:     st,
 				StaticDir: resolvedStatic,
+				Version:   ver,
 			})
 
 			httpServer := &http.Server{
@@ -52,7 +54,7 @@ func newServeCmd(a *App) *cobra.Command {
 
 			errCh := make(chan error, 1)
 			go func() {
-				fmt.Fprintf(a.Stderr, "Chatbeat API server listening on http://%s (db: %s)\n", addr, st.DBPath)
+				fmt.Fprintf(a.Stderr, "Chatbeat API server %s listening on http://%s (db: %s)\n", ver.Version, addr, st.DBPath)
 				if resolvedStatic != "" {
 					fmt.Fprintf(a.Stderr, "Serving static frontend from %s\n", resolvedStatic)
 				}

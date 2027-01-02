@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"chatbeat/cli/internal/store"
+	"chatbeat/cli/internal/version"
 )
 
 func runCLI(t *testing.T, rootDir string, stdin string, isTTY bool, renderFn RenderRunner, args ...string) (int, string, string) {
@@ -138,5 +139,62 @@ func TestCLI_EndToEndAndConfirmationGuard(t *testing.T) {
 	code, out, _ = runCLI(t, root, "", false, nil, "project", "delete", "office", "-y")
 	if code != ExitOK {
 		t.Fatalf("project delete -y failed (%d): %s", code, out)
+	}
+}
+
+func TestCLI_VersionCommandAndFlags(t *testing.T) {
+	injected := &version.Info{
+		Version: "v0.4.2",
+		Mode:    "build",
+		Tag:     "v0.4.2",
+		Branch:  "main",
+		Commit:  "abc1234",
+		Dirty:   false,
+	}
+
+	run := func(isTTY bool, args ...string) (int, string, string) {
+		var stdout, stderr bytes.Buffer
+		app := &App{
+			Stdin:       strings.NewReader(""),
+			Stdout:      &stdout,
+			Stderr:      &stderr,
+			IsTTY:       isTTY,
+			VersionInfo: injected,
+		}
+		return app.Execute(args), stdout.String(), stderr.String()
+	}
+
+	// TTY plain text via version subcommand and -v / --version flags
+	for _, args := range [][]string{{"version"}, {"--version"}, {"-v"}} {
+		code, out, _ := run(true, args...)
+		if code != ExitOK {
+			t.Fatalf("args %v failed (%d): %s", args, code, out)
+		}
+		if strings.TrimSpace(out) != "v0.4.2" {
+			t.Fatalf("args %v expected v0.4.2, got %q", args, out)
+		}
+	}
+
+	// JSON output via --json (TTY) and non-TTY auto JSON
+	for _, tc := range []struct {
+		isTTY bool
+		args  []string
+	}{
+		{true, []string{"version", "--json"}},
+		{true, []string{"--version", "--json"}},
+		{false, []string{"version"}},
+		{false, []string{"-v"}},
+	} {
+		code, out, _ := run(tc.isTTY, tc.args...)
+		if code != ExitOK {
+			t.Fatalf("args %v (tty=%v) failed (%d): %s", tc.args, tc.isTTY, code, out)
+		}
+		var got version.Info
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatalf("args %v invalid JSON: %v\n%s", tc.args, err, out)
+		}
+		if got != *injected {
+			t.Fatalf("args %v mismatch: got %+v want %+v", tc.args, got, *injected)
+		}
 	}
 }

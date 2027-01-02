@@ -1,4 +1,5 @@
 import type {
+  ApiHealthResponse,
   CharacterWithUsage,
   EpisodeScript,
   EpisodeSummary,
@@ -29,6 +30,11 @@ async function parseJson<T>(res: Response): Promise<T> {
 }
 
 export const api = {
+  async health(): Promise<ApiHealthResponse> {
+    const res = await fetch("/api/health");
+    return parseJson<ApiHealthResponse>(res);
+  },
+
   projects: {
     async list(): Promise<ProjectWithEpisodes[]> {
       const res = await fetch("/api/projects");

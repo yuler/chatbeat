@@ -38,6 +38,10 @@ depends = ["*:typecheck"]
 description = "Clean build artifacts"
 depends = ["*:clean"]
 
+[tasks.version]
+description = "Print resolved ChatBeat version (pass e.g. -- --mode dev --json)"
+run = "bash scripts/version.sh"
+
 # ─── Shared ──────────────────────────────────────────────────────────────────
 
 [tasks."shared:typecheck"]
@@ -97,7 +101,11 @@ run = 'go run ./cmd/chatbeat serve --addr "${CHATBEAT_API_ADDR:-127.0.0.1:4310}"
 [tasks."cli:build"]
 description = "Build standalone chatbeat Go CLI binary to cli/dist/chatbeat"
 dir = "cli"
-run = "mkdir -p dist && go build -o dist/chatbeat ./cmd/chatbeat"
+run = """
+mkdir -p dist
+LDFLAGS="$(bash ../scripts/version.sh --mode build --ldflags)"
+go build -ldflags "$LDFLAGS" -o dist/chatbeat ./cmd/chatbeat
+"""
 
 [tasks."cli:test"]
 description = "Run Go CLI tests"

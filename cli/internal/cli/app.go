@@ -14,6 +14,7 @@ import (
 
 	"chatbeat/cli/internal/server"
 	"chatbeat/cli/internal/store"
+	"chatbeat/cli/internal/version"
 )
 
 const (
@@ -51,6 +52,7 @@ type App struct {
 	StorageDir   string
 	DBPath       string
 	RenderRunner RenderRunner
+	VersionInfo  *version.Info
 
 	openedStore *store.Store
 }
@@ -151,17 +153,26 @@ func newTabWriter(w io.Writer) *tabwriter.Writer {
 
 // NewRootCmd builds the Cobra command tree for chatbeat.
 func NewRootCmd(a *App) *cobra.Command {
+	var showVersion bool
+
 	root := &cobra.Command{
 		Use:           "chatbeat",
 		Short:         "Chatbeat CLI for managing projects, characters, episodes, scripts, audio, and renders",
 		SilenceUsage:  true,
 		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if showVersion {
+				return a.outputVersion()
+			}
+			return cmd.Help()
+		},
 	}
 
 	root.SetOut(a.Stdout)
 	root.SetErr(a.Stderr)
 	root.SetIn(a.Stdin)
 
+	root.Flags().BoolVarP(&showVersion, "version", "v", false, "Print version information")
 	root.PersistentFlags().BoolVar(&a.ForceJSON, "json", false, "Output structured JSON (auto-enabled when stdout is not a TTY)")
 	root.PersistentFlags().BoolVarP(&a.Yes, "yes", "y", false, "Confirm destructive or overwrite operations")
 	root.PersistentFlags().StringVar(&a.RootDir, "root", "", "Chatbeat repository root directory (overrides CHATBEAT_ROOT)")
@@ -174,6 +185,7 @@ func NewRootCmd(a *App) *cobra.Command {
 		newEpisodeCmd(a),
 		newDBCmd(a),
 		newServeCmd(a),
+		newVersionCmd(a),
 	)
 
 	return root
