@@ -157,7 +157,7 @@ func NewRootCmd(a *App) *cobra.Command {
 
 	root := &cobra.Command{
 		Use:           "chatbeat",
-		Short:         "Chatbeat CLI for managing projects, characters, episodes, scripts, audio, and renders",
+		Short:         "ChatBeat CLI for managing projects, characters, episodes, scripts, audio, and renders",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -172,11 +172,19 @@ func NewRootCmd(a *App) *cobra.Command {
 	root.SetErr(a.Stderr)
 	root.SetIn(a.Stdin)
 
+	defaultHelp := root.HelpFunc()
+	root.SetHelpFunc(func(cmd *cobra.Command, args []string) {
+		if cmd == root && !a.useJSON() {
+			fmt.Fprintf(cmd.OutOrStdout(), "%s\n\n", BrandBanner(""))
+		}
+		defaultHelp(cmd, args)
+	})
+
 	root.Flags().BoolVarP(&showVersion, "version", "v", false, "Print version information")
 	root.PersistentFlags().BoolVar(&a.ForceJSON, "json", false, "Output structured JSON (auto-enabled when stdout is not a TTY)")
 	root.PersistentFlags().BoolVarP(&a.Yes, "yes", "y", false, "Confirm destructive or overwrite operations")
-	root.PersistentFlags().StringVar(&a.RootDir, "root", "", "Chatbeat repository root directory (overrides CHATBEAT_ROOT)")
-	root.PersistentFlags().StringVar(&a.StorageDir, "storage-dir", "", "Chatbeat storage directory (overrides CHATBEAT_STORAGE_DIR)")
+	root.PersistentFlags().StringVar(&a.RootDir, "root", "", "ChatBeat repository root directory (overrides CHATBEAT_ROOT)")
+	root.PersistentFlags().StringVar(&a.StorageDir, "storage-dir", "", "ChatBeat storage directory (overrides CHATBEAT_STORAGE_DIR)")
 	root.PersistentFlags().StringVar(&a.DBPath, "db", "", "SQLite database path (overrides CHATBEAT_DB, default: <storage>/chatbeat.db)")
 
 	root.AddCommand(

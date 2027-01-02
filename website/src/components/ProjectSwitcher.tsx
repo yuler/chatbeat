@@ -1,6 +1,7 @@
 import type { ProjectWithEpisodes } from "@chatbeat/shared";
-import { Check, ChevronsUpDown, FolderKanban, MessageSquare, Plus } from "lucide-react";
+import { Check, ChevronsUpDown, FolderKanban, Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { ChatBeatLogo } from "@/components/ChatBeatLogo";
 import { ShortcutKbd } from "@/components/ui/kbd";
 import { useHotkeys } from "@/hooks/useHotkeys";
 import { subscribeProjectSwitcherOpen } from "@/hooks/useShortcutStore";
@@ -108,12 +109,10 @@ export function ProjectSwitcher({
         }
         className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-sidebar-accent"
       >
-        <div className="flex size-7 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground">
-          <MessageSquare className="size-3.5" />
-        </div>
+        <ChatBeatLogo className="size-7 shrink-0 rounded-md ring-1 ring-border/40" />
         <div className="min-w-0 flex-1">
           <div className="truncate text-xs font-semibold leading-tight text-sidebar-foreground">
-            {activeProject ? activeProject.name : "Chatbeat"}
+            {activeProject ? activeProject.name : "ChatBeat"}
           </div>
           <div className="truncate text-[10px] text-muted-foreground">
             {activeProject

@@ -85,7 +85,7 @@ export function CreateProjectDialog({
           <DialogDescription>
             {isEdit
               ? "修改项目的显示名称与简介。"
-              : "项目用于组织同系列的多集 Chatbeat 聊天短视频。"}
+              : "项目用于组织同系列的多集 ChatBeat 聊天短视频。"}
           </DialogDescription>
         </DialogHeader>
 

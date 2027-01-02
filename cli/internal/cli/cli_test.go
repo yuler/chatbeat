@@ -205,3 +205,45 @@ func TestCLI_VersionCommandAndFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestCLI_BrandBannerInHelp(t *testing.T) {
+	run := func(isTTY bool, args ...string) (int, string) {
+		var stdout, stderr bytes.Buffer
+		app := &App{
+			Stdin:  strings.NewReader(""),
+			Stdout: &stdout,
+			Stderr: &stderr,
+			IsTTY:  isTTY,
+		}
+		return app.Execute(args), stdout.String()
+	}
+
+	// Root help & bare invocation show the compact Beat Note mark in TTY mode
+	for _, args := range [][]string{{}, {"--help"}} {
+		code, out := run(true, args...)
+		if code != ExitOK {
+			t.Fatalf("args %v failed (%d): %s", args, code, out)
+		}
+		if !strings.Contains(out, "╭────┤  ╰  ChatBeat") || !strings.Contains(out, "╰─┬──╯") {
+			t.Fatalf("args %v expected Beat Note banner in TTY help, got:\n%s", args, out)
+		}
+	}
+
+	// Hidden in non-TTY and --json modes
+	for _, tc := range []struct {
+		isTTY bool
+		args  []string
+	}{
+		{false, []string{"--help"}},
+		{false, []string{}},
+		{true, []string{"--json", "--help"}},
+	} {
+		code, out := run(tc.isTTY, tc.args...)
+		if code != ExitOK {
+			t.Fatalf("args %v (tty=%v) failed (%d): %s", tc.args, tc.isTTY, code, out)
+		}
+		if strings.Contains(out, "╭────┤") {
+			t.Fatalf("args %v (tty=%v) expected banner hidden, got:\n%s", tc.args, tc.isTTY, out)
+		}
+	}
+}

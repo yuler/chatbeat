@@ -21,7 +21,7 @@ func newServeCmd(a *App) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "serve",
-		Short: "Start the local Chatbeat HTTP API server (and optional static frontend host)",
+		Short: "Start the local ChatBeat HTTP API server (and optional static frontend host)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			st, err := a.store()
 			if err != nil {
@@ -55,7 +55,10 @@ func newServeCmd(a *App) *cobra.Command {
 
 			errCh := make(chan error, 1)
 			go func() {
-				fmt.Fprintf(a.Stderr, "Chatbeat API server %s listening on http://%s (db: %s)\n", ver.Version, addr, st.DBPath)
+				if !a.useJSON() {
+					fmt.Fprintf(a.Stderr, "%s\n\n", BrandBanner(ver.Version))
+				}
+				fmt.Fprintf(a.Stderr, "ChatBeat API server %s listening on http://%s (db: %s)\n", ver.Version, addr, st.DBPath)
 				if resolvedStatic != "" {
 					fmt.Fprintf(a.Stderr, "Serving static frontend from %s\n", resolvedStatic)
 				}

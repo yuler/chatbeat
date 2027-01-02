@@ -15,7 +15,7 @@ func newProjectCmd(a *App) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "project",
 		Aliases: []string{"projects"},
-		Short:   "Manage Chatbeat projects and project cast",
+		Short:   "Manage ChatBeat projects and project cast",
 	}
 
 	cmd.AddCommand(

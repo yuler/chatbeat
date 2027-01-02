@@ -42,6 +42,10 @@ depends = ["*:clean"]
 description = "Print resolved ChatBeat version (pass e.g. -- --mode dev --json)"
 run = "bash scripts/version.sh"
 
+[tasks."brand:icons"]
+description = "Regenerate Website favicons and Chrome extension icons from assets/brand/logo.svg"
+run = "bun run scripts/generate-brand-assets.ts"
+
 # ─── Shared ──────────────────────────────────────────────────────────────────
 
 [tasks."shared:typecheck"]

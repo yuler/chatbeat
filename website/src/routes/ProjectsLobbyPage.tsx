@@ -92,7 +92,7 @@ export function ProjectsLobbyPage() {
               还没有任何项目
             </h2>
             <p className="mt-1 text-xs text-muted-foreground">
-              创建一个项目来管理你的 Chatbeat 微信聊天短视频剧集。
+              创建一个项目来管理你的 ChatBeat 微信聊天短视频剧集。
             </p>
             <Button size="sm" className="mt-4" onClick={openCreateProject}>
               <Plus className="size-3.5" />

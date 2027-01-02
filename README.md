@@ -1,4 +1,8 @@
-# Chatbeat
+<p align="left">
+  <img src="assets/brand/logo.svg" alt="ChatBeat Logo" width="64" height="64" />
+</p>
+
+# ChatBeat
 
 WeChat-style interactive chat animation + music video factory powered by React, Remotion, and `mise`.
 

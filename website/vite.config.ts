@@ -1,12 +1,38 @@
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 
 const STORAGE_DIR = path.resolve(__dirname, "../storage");
 const API_TARGET = process.env.CHATBEAT_API_URL || "http://127.0.0.1:4310";
 const VERSION_SCRIPT = path.resolve(__dirname, "../scripts/version.sh");
+const FAVICON_ICO_PATH = path.resolve(__dirname, "src/assets/brand/favicon.ico");
+
+function brandFaviconPlugin(): Plugin {
+  return {
+    name: "chatbeat-brand-favicon",
+    configureServer(server) {
+      server.middlewares.use("/favicon.ico", (_req, res, next) => {
+        try {
+          const buf = readFileSync(FAVICON_ICO_PATH);
+          res.setHeader("Content-Type", "image/x-icon");
+          res.end(buf);
+        } catch {
+          next();
+        }
+      });
+    },
+    generateBundle() {
+      this.emitFile({
+        type: "asset",
+        fileName: "favicon.ico",
+        source: readFileSync(FAVICON_ICO_PATH),
+      });
+    },
+  };
+}
 
 interface ResolvedVersionInfo {
   version: string;
@@ -55,7 +81,7 @@ export default defineConfig(({ command }) => {
   const versionInfo = resolveVersionInfo(versionMode);
 
   return {
-    plugins: [tailwindcss(), react()],
+    plugins: [tailwindcss(), react(), brandFaviconPlugin()],
     define: {
       __CHATBEAT_VERSION__: JSON.stringify(versionInfo.version),
       __CHATBEAT_VERSION_INFO__: JSON.stringify(versionInfo),

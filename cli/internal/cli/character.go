@@ -14,7 +14,7 @@ func newCharacterCmd(a *App) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "character",
 		Aliases: []string{"characters", "char"},
-		Short:   "Manage global Chatbeat characters",
+		Short:   "Manage global ChatBeat characters",
 	}
 
 	cmd.AddCommand(

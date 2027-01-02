@@ -29,7 +29,7 @@ func (a *App) outputVersion() error {
 func newVersionCmd(a *App) *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
-		Short: "Print Chatbeat CLI version information",
+		Short: "Print ChatBeat CLI version information",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return a.outputVersion()
