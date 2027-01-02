@@ -3,7 +3,9 @@ import {
   type FlowMusicHandoffPayload,
 } from "@chatbeat/shared";
 import {
+  formatFlowMusicSessionTitle,
   prepareFlowMusicComposer,
+  renameFlowMusicSession,
   resolveSongCardSrcViaMutedPlay,
   submitFlowMusicComposerAndVerify,
   waitForManualFlowMusicSubmission,
@@ -926,6 +928,32 @@ export function startFlowMusicHandoffSession(
         });
         return;
       }
+
+      // 7. Best-effort auto-rename Flow Music side chat to "<episodeTitle> · <styleShortName>"
+      const desiredSessionTitle = formatFlowMusicSessionTitle(
+        episodeTitle,
+        styleShortName,
+      );
+      if (desiredSessionTitle && !signal.aborted) {
+        hud.render({
+          variant: "running",
+          subtitle: displayLabel,
+          message: `已回填 ${uploadedLabels.length} 首，正在重命名对话为「${desiredSessionTitle}」...`,
+          showAbort: true,
+        });
+        try {
+          const renameRes = await renameFlowMusicSession(document, desiredSessionTitle, {
+            timeoutMs: 5_000,
+            signal,
+          });
+          if (!renameRes.ok && !signal.aborted) {
+            console.warn("[ChatBeat] Flow Music 会话自动重命名跳过：", renameRes.error);
+          }
+        } catch (err) {
+          console.warn("[ChatBeat] Flow Music 会话自动重命名异常：", err);
+        }
+      }
+      if (signal.aborted) return;
 
       reportJobStatus("success", {
         episodeTitle,

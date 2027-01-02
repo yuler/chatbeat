@@ -129,6 +129,14 @@ export const FLOW_MUSIC_AUDIO_DOWNLOAD_BUTTON_SELECTORS = [
   "a[href*='media.flowmusic.app']",
 ] as const;
 
+export const FLOW_MUSIC_SESSION_MENU_BUTTON_SELECTORS = [
+  "main header button[aria-haspopup='menu']:has(svg[data-side-chat-chevron='true'])",
+  "button[aria-haspopup='menu']:has(svg[data-side-chat-chevron='true'])",
+  "main header button[aria-haspopup='menu'][aria-label$=' options']",
+  "header button[aria-haspopup='menu'][aria-label$=' options']",
+  "button[aria-haspopup='menu'][aria-label$=' options']",
+] as const;
+
 export interface ElementLike {
   disabled?: boolean;
   offsetParent?: unknown;
@@ -361,6 +369,34 @@ export function findFlowMusicNewChatButton<T extends ElementLike = HTMLElement>(
       ) {
         return btn;
       }
+    }
+  } catch {
+    // Ignore
+  }
+
+  return null;
+}
+
+export function findFlowMusicSessionMenuButton<T extends ElementLike = HTMLElement>(
+  doc: QueryDocumentLike,
+): T | null {
+  for (const selector of FLOW_MUSIC_SESSION_MENU_BUTTON_SELECTORS) {
+    try {
+      const candidates = Array.from(doc.querySelectorAll(selector)) as T[];
+      for (const btn of candidates) {
+        if (isElementRendered(btn)) return btn;
+      }
+    } catch {
+      // Ignore unsupported :has() selector in older environments
+    }
+  }
+
+  // Fallback without :has(): find svg[data-side-chat-chevron="true"] and climb to its button
+  try {
+    const chevrons = Array.from(doc.querySelectorAll("svg[data-side-chat-chevron='true']"));
+    for (const svg of chevrons) {
+      const btn = svg.closest?.("button[aria-haspopup='menu']") as T | null | undefined;
+      if (btn && isElementRendered(btn)) return btn;
     }
   } catch {
     // Ignore

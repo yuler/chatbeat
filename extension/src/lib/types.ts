@@ -120,6 +120,7 @@ export type ContentMessage =
   | { type: "ABORT_WAIT_AUDIO" }
   | { type: "FETCH_AUDIO_AS_BASE64"; src: string; filename?: string }
   | { type: "RESOLVE_SONG_TRACK_SRC"; clipId: string }
+  | { type: "RENAME_SESSION"; title: string }
   | { type: "TRIGGER_AUDIO_DOWNLOAD"; downloadButtonIndex: number };
 
 export type BackgroundHandoffMessage =

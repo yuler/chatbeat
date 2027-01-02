@@ -3,8 +3,11 @@ import { Window } from "happy-dom";
 import {
   captureResponseTurnSnapshot,
   captureSubmissionBaseline,
+  formatFlowMusicSessionTitle,
   injectTextIntoFlowMusicComposer,
   prepareFlowMusicComposer,
+  readFlowMusicSessionTitle,
+  renameFlowMusicSession,
   resolveSongCardSrcViaMutedPlay,
   scanFlowMusicAudioTracks,
   submitFlowMusicComposer,
@@ -452,5 +455,142 @@ describe("flowMusicAudio & selectors", () => {
     );
     expect(paused).toBe(true);
     expect(audio.muted).toBe(false);
+  });
+
+  test("formatFlowMusicSessionTitle builds concise episode + style title", () => {
+    expect(formatFlowMusicSessionTitle("这周搞一下？", "喜剧说唱")).toBe("这周搞一下？ · 喜剧说唱");
+    expect(formatFlowMusicSessionTitle("这周搞一下？", "")).toBe("这周搞一下？");
+    expect(formatFlowMusicSessionTitle("  这周   搞一下？ ", "  极简重拍 ")).toBe(
+      "这周 搞一下？ · 极简重拍",
+    );
+  });
+
+  test("renameFlowMusicSession opens Radix menu, fills Chat name dialog, clicks Save, and verifies update", async () => {
+    const doc = makeDoc(`
+      <main>
+        <header>
+          <button type="button" aria-label="Mandarin Comedy Rap options" aria-haspopup="menu">
+            <span>Producer · Mandarin Comedy Rap</span>
+            <svg data-side-chat-chevron="true"></svg>
+          </button>
+        </header>
+      </main>
+    `);
+
+    const trigger = doc.querySelector("button[aria-haspopup='menu']") as HTMLButtonElement;
+    expect(readFlowMusicSessionTitle(doc)).toBe("Mandarin Comedy Rap");
+
+    let savedTitle = "";
+    let menuOpened = false;
+    trigger.addEventListener("pointerdown", () => {
+      if (menuOpened) return;
+      menuOpened = true;
+      const menu = doc.createElement("div");
+      menu.setAttribute("role", "menu");
+      menu.innerHTML = `
+        <div role="menuitem">Rename</div>
+        <div role="menuitem">Delete</div>
+      `;
+      doc.body.appendChild(menu);
+
+      const renameItem = menu.querySelector("[role='menuitem']") as HTMLElement;
+      renameItem.addEventListener("click", () => {
+        menu.remove();
+        const dialog = doc.createElement("div");
+        dialog.setAttribute("role", "dialog");
+        dialog.innerHTML = `
+          <input aria-label="Chat name" value="Mandarin Comedy Rap" />
+          <button type="button">Cancel</button>
+          <button type="submit">Save</button>
+        `;
+        doc.body.appendChild(dialog);
+
+        const input = dialog.querySelector("input") as HTMLInputElement;
+        let reactState = input.value;
+        let tracker = input.value;
+        input.addEventListener("input", () => {
+          if (input.value === tracker) return;
+          tracker = input.value;
+          reactState = input.value;
+        });
+
+        const saveBtn = dialog.querySelector("button[type='submit']") as HTMLButtonElement;
+        saveBtn.addEventListener("click", () => {
+          savedTitle = reactState;
+          trigger.setAttribute("aria-label", `${savedTitle} options`);
+          dialog.remove();
+        });
+      });
+    });
+
+    const res = await renameFlowMusicSession(doc, "这周搞一下？ · 喜剧说唱", {
+      timeoutMs: 2000,
+      pollIntervalMs: 20,
+    });
+    expect(res).toEqual({ ok: true, title: "这周搞一下？ · 喜剧说唱" });
+    expect(savedTitle).toBe("这周搞一下？ · 喜剧说唱");
+    expect(readFlowMusicSessionTitle(doc)).toBe("这周搞一下？ · 喜剧说唱");
+  });
+
+  test("renameFlowMusicSession skips idempotently when title already matches and cleans up dialog on timeout", async () => {
+    const alreadyNamedDoc = makeDoc(`
+      <main>
+        <header>
+          <button type="button" aria-label="这周搞一下？ · 喜剧说唱 options" aria-haspopup="menu">
+            <svg data-side-chat-chevron="true"></svg>
+          </button>
+        </header>
+      </main>
+    `);
+    let triggerClicked = false;
+    alreadyNamedDoc.querySelector("button")?.addEventListener("pointerdown", () => {
+      triggerClicked = true;
+    });
+    const skipped = await renameFlowMusicSession(alreadyNamedDoc, "这周搞一下？ · 喜剧说唱");
+    expect(skipped).toEqual({ ok: true, skipped: true, title: "这周搞一下？ · 喜剧说唱" });
+    expect(triggerClicked).toBe(false);
+
+    // Timeout case: dialog stays stuck open -> Cancel is clicked cleanly
+    const stuckDoc = makeDoc(`
+      <main>
+        <header>
+          <button type="button" aria-label="Mandarin Comedy Rap options" aria-haspopup="menu">
+            <svg data-side-chat-chevron="true"></svg>
+          </button>
+        </header>
+      </main>
+    `);
+    let cancelClicked = false;
+    const trigger = stuckDoc.querySelector("button") as HTMLButtonElement;
+    trigger.addEventListener("pointerdown", () => {
+      if (stuckDoc.querySelector("[role='menu']")) return;
+      const menu = stuckDoc.createElement("div");
+      menu.setAttribute("role", "menu");
+      menu.innerHTML = `<div role="menuitem">Rename</div>`;
+      stuckDoc.body.appendChild(menu);
+      menu.querySelector("[role='menuitem']")?.addEventListener("click", () => {
+        menu.remove();
+        const dialog = stuckDoc.createElement("div");
+        dialog.setAttribute("role", "dialog");
+        dialog.innerHTML = `
+          <input aria-label="Chat name" value="Mandarin Comedy Rap" />
+          <button type="button">Cancel</button>
+          <button type="submit">Save</button>
+        `;
+        stuckDoc.body.appendChild(dialog);
+        dialog.querySelector("button[type='button']")?.addEventListener("click", () => {
+          cancelClicked = true;
+          dialog.remove();
+        });
+      });
+    });
+
+    const failed = await renameFlowMusicSession(stuckDoc, "这周搞一下？ · 喜剧说唱", {
+      timeoutMs: 350,
+      pollIntervalMs: 25,
+    });
+    expect(failed.ok).toBe(false);
+    expect(cancelClicked).toBe(true);
+    expect(stuckDoc.querySelector("[role='dialog']")).toBeNull();
   });
 });

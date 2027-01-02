@@ -3,10 +3,12 @@ import {
   composeMusicGenerationPrompt,
   FLOW_MUSIC_NEW_SESSION_URL,
   formatVersionCopyText,
+  getMusicStyleShortName,
   MUSIC_STYLE_PRESETS,
 } from "@chatbeat/shared";
 import { ChatBeatClient } from "./lib/api.ts";
 import { formatAudioVersionNote, runMusicBatchLoop } from "./lib/batchRunner.ts";
+import { formatFlowMusicSessionTitle } from "./lib/flowMusicAudio.ts";
 import {
   buildSidePanelPortName,
   parseBoundTabIdFromSearch,
@@ -708,6 +710,20 @@ async function startBatchGeneration(): Promise<void> {
       },
       uploadTracks: async (tracks, meta) => {
         return uploadDetectedTracks(tracks, meta.note);
+      },
+      renameSession: async () => {
+        const title = formatFlowMusicSessionTitle(
+          currentScript?.title || selectEpisode.value,
+          getMusicStyleShortName(currentStyleName),
+        );
+        if (!title) return;
+        const res = await sendTabMessage<{ ok: boolean; error?: string }>({
+          type: "RENAME_SESSION",
+          title,
+        });
+        if (!res?.ok) {
+          console.warn("[ChatBeat] 侧边栏批量生成自动重命名跳过：", res?.error);
+        }
       },
       onProgress: renderBatchProgress,
       onPauseForDecision: () =>

@@ -2,6 +2,7 @@ import {
   clickFlowMusicNewChat,
   mimeToExt,
   prepareFlowMusicComposer,
+  renameFlowMusicSession,
   resolveSongCardSrcViaMutedPlay,
   scanFlowMusicAudioTracks,
   submitFlowMusicComposerAndVerify,
@@ -173,6 +174,11 @@ const handler: MessageHandler = (message, _sender, sendResponse) => {
       void resolveSongCardSrcViaMutedPlay(document, message.clipId).then((src) => {
         sendResponse({ ok: Boolean(src), src: src ?? undefined });
       });
+      return true;
+    }
+
+    case "RENAME_SESSION": {
+      void renameFlowMusicSession(document, message.title).then(sendResponse);
       return true;
     }
 

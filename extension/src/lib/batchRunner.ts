@@ -29,6 +29,8 @@ export interface BatchRunnerDeps {
     tracks: DetectedAudioTrack[],
     meta: { round: number; totalRounds: number; chatUrl: string; note: string },
   ) => Promise<number>;
+  /** Optional best-effort hook to rename the Flow Music session after upload succeeds. */
+  renameSession?: () => Promise<void>;
   onProgress: (progress: BatchStepProgress) => void;
   onPauseForDecision: (error: string, ctx: BatchRoundContext) => Promise<BatchPauseDecision>;
   signal?: AbortSignal;
@@ -160,6 +162,14 @@ export async function runMusicBatchLoop(deps: BatchRunnerDeps): Promise<BatchRun
         chatUrl: waitRes.chatUrl,
         note,
       });
+
+      if (deps.renameSession && !isAborted()) {
+        try {
+          await deps.renameSession();
+        } catch {
+          // Best-effort rename: never fail or pause the batch round
+        }
+      }
 
       uploadedTracks += added;
       completedRounds += 1;

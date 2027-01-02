@@ -67,4 +67,37 @@ describe("batchRunner", () => {
     expect(progressLog.some((p) => p.phase === "paused")).toBe(true);
     expect(progressLog.at(-1)?.phase).toBe("done");
   });
+
+  test("best-effort renameSession failure never pauses or fails a completed round", async () => {
+    let renameCalls = 0;
+    const summary = await runMusicBatchLoop({
+      totalRounds: 1,
+      autoNewChat: false,
+      styleName: "Pop-Rap",
+      stepDelayMs: 0,
+      startNewChat: async () => {},
+      injectPrompt: async () => {},
+      submitComposer: async () => ({
+        baselineTurn: { turnCount: 0, lastTurnKey: "" },
+        baselineKeys: [],
+      }),
+      waitForAudio: async () => ({
+        ok: true,
+        chatUrl: "https://www.flowmusic.app/session/abc?side=1",
+        tracks: [{ key: "song:abc", clipId: "abc", src: "https://media.flowmusic.app/clips/abc.m4a", filename: "abc.m4a", mimeType: "audio/mp4" }],
+      }),
+      uploadTracks: async (tracks) => tracks.length,
+      renameSession: async () => {
+        renameCalls += 1;
+        throw new Error("rename UI changed");
+      },
+      onProgress: () => {},
+      onPauseForDecision: async () => "abort",
+    });
+
+    expect(renameCalls).toBe(1);
+    expect(summary.aborted).toBe(false);
+    expect(summary.completedRounds).toBe(1);
+    expect(summary.uploadedTracks).toBe(1);
+  });
 });

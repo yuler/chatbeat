@@ -3,6 +3,7 @@ import {
   findFlowMusicNewChatButton,
   findFlowMusicSendButton,
   findFlowMusicSendButtonAny,
+  findFlowMusicSessionMenuButton,
   FLOW_MUSIC_AUDIO_DOWNLOAD_BUTTON_SELECTORS,
   FLOW_MUSIC_EXCLUDED_ANCESTOR_SELECTORS,
   FLOW_MUSIC_MAIN_ROOT_SELECTORS,
@@ -1144,6 +1145,301 @@ export function clickFlowMusicNewChat(doc: Document): {
     return { ok: true, method: "button" };
   }
   return { ok: false, method: "needs-navigation" };
+}
+
+export function formatFlowMusicSessionTitle(
+  episodeTitle?: string | null,
+  styleShortName?: string | null,
+): string {
+  const ep = (episodeTitle ?? "").replace(/\s+/g, " ").trim();
+  const style = (styleShortName ?? "").replace(/\s+/g, " ").trim();
+  const combined = ep && style ? `${ep} · ${style}` : ep || style;
+  return combined.slice(0, 80).trim();
+}
+
+export function readFlowMusicSessionTitle(doc: Document): string {
+  const btn = findFlowMusicSessionMenuButton<HTMLElement>(doc);
+  if (!btn) return "";
+  const aria = (btn.getAttribute("aria-label") ?? "").trim();
+  if (aria && /\s+options$/i.test(aria)) {
+    return aria.replace(/\s+options$/i, "").trim();
+  }
+  const text = (btn.textContent ?? "").replace(/\s+/g, " ").trim();
+  return text.replace(/^Producer\s*·\s*/i, "").trim();
+}
+
+function writeNativeInputValue(doc: Document, input: HTMLInputElement, text: string): void {
+  const prevValue = input.value;
+  const viewProto = doc.defaultView?.HTMLInputElement?.prototype;
+  const nativeSetter =
+    (viewProto && Object.getOwnPropertyDescriptor(viewProto, "value")?.set) ||
+    (typeof HTMLInputElement !== "undefined" &&
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set);
+  if (nativeSetter) {
+    nativeSetter.call(input, text);
+  } else {
+    input.value = text;
+  }
+
+  const tracker = (
+    input as HTMLInputElement & { _valueTracker?: { setValue?: (v: string) => void } }
+  )._valueTracker;
+  if (tracker && typeof tracker.setValue === "function") {
+    tracker.setValue(prevValue === text ? "" : prevValue);
+  }
+}
+
+function triggerRadixMenuOpen(doc: Document, trigger: HTMLElement): void {
+  const view = doc.defaultView;
+  const PointerCtor = view?.PointerEvent ?? globalThis.PointerEvent;
+  const MouseCtor = view?.MouseEvent ?? globalThis.MouseEvent;
+  trigger.focus();
+  try {
+    if (typeof PointerCtor === "function") {
+      trigger.dispatchEvent(
+        new PointerCtor("pointerdown", {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          button: 0,
+          buttons: 1,
+          pointerType: "mouse",
+        }),
+      );
+    }
+    if (typeof MouseCtor === "function") {
+      trigger.dispatchEvent(
+        new MouseCtor("mousedown", {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          button: 0,
+          buttons: 1,
+        }),
+      );
+    }
+    if (typeof PointerCtor === "function") {
+      trigger.dispatchEvent(
+        new PointerCtor("pointerup", {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          button: 0,
+          pointerType: "mouse",
+        }),
+      );
+    }
+    if (typeof MouseCtor === "function") {
+      trigger.dispatchEvent(
+        new MouseCtor("mouseup", {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          button: 0,
+        }),
+      );
+    }
+  } catch {
+    // Ignore in minimal DOMs
+  }
+  trigger.click();
+}
+
+function findRenameMenuItem(doc: Document): HTMLElement | null {
+  const menus = Array.from(doc.querySelectorAll<HTMLElement>("[role='menu']"));
+  for (const menu of menus) {
+    const items = Array.from(menu.querySelectorAll<HTMLElement>("[role='menuitem'], button"));
+    for (const item of items) {
+      const txt = (item.textContent ?? "").trim().toLowerCase();
+      if (txt === "rename" || txt === "重命名" || txt.startsWith("rename")) {
+        return item;
+      }
+    }
+  }
+  return null;
+}
+
+function findRenameDialogElements(doc: Document): {
+  dialog: HTMLElement;
+  input: HTMLInputElement;
+  saveBtn: HTMLButtonElement | null;
+  cancelBtn: HTMLButtonElement | null;
+} | null {
+  const dialogs = Array.from(doc.querySelectorAll<HTMLElement>("[role='dialog'], [role='alertdialog']"));
+  for (const dialog of dialogs) {
+    const input =
+      dialog.querySelector<HTMLInputElement>("input[aria-label='Chat name']") ??
+      dialog.querySelector<HTMLInputElement>("input[aria-label*='name' i]") ??
+      dialog.querySelector<HTMLInputElement>("input:not([type='hidden'])");
+    if (!input) continue;
+
+    const buttons = Array.from(dialog.querySelectorAll<HTMLButtonElement>("button"));
+    const saveBtn =
+      dialog.querySelector<HTMLButtonElement>("button[type='submit']") ??
+      buttons.find((b) => /^(?:save|保存|confirm|确定)$/i.test((b.textContent ?? "").trim())) ??
+      null;
+    const cancelBtn =
+      buttons.find((b) => /^(?:cancel|取消)$/i.test((b.textContent ?? "").trim())) ??
+      null;
+
+    return { dialog, input, saveBtn, cancelBtn };
+  }
+  return null;
+}
+
+function dismissLingeringRenameUi(doc: Document): void {
+  try {
+    const dialogState = findRenameDialogElements(doc);
+    if (dialogState?.cancelBtn) {
+      dialogState.cancelBtn.click();
+    }
+    const KeyEventCtor = doc.defaultView?.KeyboardEvent ?? KeyboardEvent;
+    const target =
+      doc.querySelector<HTMLElement>("[role='dialog'], [role='menu']") ?? doc.body;
+    target?.dispatchEvent(
+      new KeyEventCtor("keydown", {
+        key: "Escape",
+        code: "Escape",
+        keyCode: 27,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
+export interface RenameSessionResult {
+  ok: boolean;
+  skipped?: boolean;
+  title?: string;
+  error?: string;
+}
+
+/**
+ * Best-effort auto-rename of the current Flow Music side chat via the header Radix menu:
+ * Header identity button -> [role="menu"] "Rename" -> [role="dialog"] input[aria-label="Chat name"] -> Save.
+ */
+export async function renameFlowMusicSession(
+  doc: Document,
+  targetTitle: string,
+  options?: { timeoutMs?: number; pollIntervalMs?: number; signal?: AbortSignal },
+): Promise<RenameSessionResult> {
+  const cleanTitle = targetTitle.replace(/\s+/g, " ").trim().slice(0, 80);
+  if (!cleanTitle) {
+    return { ok: false, error: "目标对话名称为空。" };
+  }
+
+  const trigger = findFlowMusicSessionMenuButton<HTMLElement>(doc);
+  if (!trigger) {
+    return { ok: false, error: "未找到顶部对话菜单按钮。" };
+  }
+
+  const currentTitle = readFlowMusicSessionTitle(doc);
+  if (currentTitle && currentTitle === cleanTitle) {
+    return { ok: true, skipped: true, title: cleanTitle };
+  }
+
+  const timeoutMs = options?.timeoutMs ?? 5_000;
+  const pollIntervalMs = options?.pollIntervalMs ?? 80;
+  const deadline = Date.now() + timeoutMs;
+
+  try {
+    // 1. Open Radix dropdown menu
+    triggerRadixMenuOpen(doc, trigger);
+    let renameItem = findRenameMenuItem(doc);
+    let triedKeyboardOpen = false;
+    while (!renameItem && Date.now() < deadline) {
+      if (!(await sleepAbortable(pollIntervalMs, options?.signal))) {
+        dismissLingeringRenameUi(doc);
+        return { ok: false, error: "已取消重命名。" };
+      }
+      renameItem = findRenameMenuItem(doc);
+      if (!renameItem && !triedKeyboardOpen && Date.now() + timeoutMs - deadline >= 400) {
+        triedKeyboardOpen = true;
+        trigger.focus();
+        const KeyEventCtor = doc.defaultView?.KeyboardEvent ?? KeyboardEvent;
+        trigger.dispatchEvent(
+          new KeyEventCtor("keydown", {
+            key: "Enter",
+            code: "Enter",
+            keyCode: 13,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      }
+    }
+
+    if (!renameItem) {
+      dismissLingeringRenameUi(doc);
+      return { ok: false, error: "未检测到 Rename 菜单项。" };
+    }
+
+    // 2. Click "Rename" menuitem to open the dialog
+    triggerFullButtonClick(doc, renameItem);
+    let dialogUi = findRenameDialogElements(doc);
+    while (!dialogUi && Date.now() < deadline) {
+      if (!(await sleepAbortable(pollIntervalMs, options?.signal))) {
+        dismissLingeringRenameUi(doc);
+        return { ok: false, error: "已取消重命名。" };
+      }
+      dialogUi = findRenameDialogElements(doc);
+    }
+
+    if (!dialogUi) {
+      dismissLingeringRenameUi(doc);
+      return { ok: false, error: "未检测到重命名弹窗。" };
+    }
+
+    // 3. Fill input[aria-label="Chat name"] (Isolated-World React tracker safe)
+    const { input, saveBtn } = dialogUi;
+    const EventCtor = doc.defaultView?.Event ?? Event;
+    input.focus();
+    writeNativeInputValue(doc, input, "");
+    dispatchInputEvent(doc, input, "", "deleteContentBackward");
+    writeNativeInputValue(doc, input, cleanTitle);
+    dispatchInputEvent(doc, input, cleanTitle, "insertText");
+    input.dispatchEvent(new EventCtor("change", { bubbles: true, composed: true }));
+
+    // Let React commit the updated value before clicking Save
+    if (!(await sleepAbortable(Math.min(120, pollIntervalMs * 2), options?.signal))) {
+      dismissLingeringRenameUi(doc);
+      return { ok: false, error: "已取消重命名。" };
+    }
+
+    // 4. Submit via Save button (or Enter fallback)
+    const latestDialogUi = findRenameDialogElements(doc);
+    const activeSaveBtn = latestDialogUi?.saveBtn ?? saveBtn;
+    if (activeSaveBtn && !activeSaveBtn.disabled) {
+      triggerFullButtonClick(doc, activeSaveBtn);
+    } else {
+      dispatchEnterSequence(doc, input);
+    }
+
+    // 5. Wait for dialog to close (or header title to update) so save request completes before autoClose
+    while (Date.now() < deadline) {
+      const stillOpen = Boolean(findRenameDialogElements(doc));
+      const updatedTitle = readFlowMusicSessionTitle(doc);
+      if (!stillOpen || updatedTitle === cleanTitle) {
+        return { ok: true, title: cleanTitle };
+      }
+      if (!(await sleepAbortable(pollIntervalMs, options?.signal))) {
+        dismissLingeringRenameUi(doc);
+        return { ok: false, error: "已取消重命名。" };
+      }
+    }
+
+    dismissLingeringRenameUi(doc);
+    return { ok: false, error: "保存重命名弹窗超时。" };
+  } catch (err) {
+    dismissLingeringRenameUi(doc);
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 /**
