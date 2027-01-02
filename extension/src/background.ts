@@ -13,6 +13,10 @@ import {
   parseSidePanelPortTabId,
 } from "./lib/sidePanelState.ts";
 import { loadPrefs, savePrefs } from "./lib/storage.ts";
+import {
+  buildEpisodeTrackDedupKey,
+  EpisodeTrackDeduplicator,
+} from "./lib/trackDedup.ts";
 import type {
   BackgroundHandoffMessage,
   HandoffLoadEpisodeResponse,
@@ -29,6 +33,35 @@ const activePorts = new Map<number, chrome.runtime.Port>();
 
 const JOB_STORAGE_KEY = "chatbeat_handoff_jobs_v1";
 const NOTIF_STORAGE_KEY = "chatbeat_notif_targets_v1";
+const UPLOADED_TRACKS_STORAGE_KEY = "chatbeat_uploaded_tracks_v1";
+
+const trackDeduplicator = new EpisodeTrackDeduplicator();
+let dedupHydrated = false;
+
+async function ensureDedupHydrated(): Promise<void> {
+  if (dedupHydrated) return;
+  dedupHydrated = true;
+  try {
+    const stored = (await chrome.storage?.session?.get(UPLOADED_TRACKS_STORAGE_KEY))?.[
+      UPLOADED_TRACKS_STORAGE_KEY
+    ] as Record<string, number> | undefined;
+    if (stored && typeof stored === "object") {
+      trackDeduplicator.hydrate(stored);
+    }
+  } catch {
+    // Ignore storage.session errors
+  }
+}
+
+async function persistDedupSnapshot(): Promise<void> {
+  try {
+    await chrome.storage?.session?.set({
+      [UPLOADED_TRACKS_STORAGE_KEY]: trackDeduplicator.snapshot(),
+    });
+  } catch {
+    // Ignore storage.session errors
+  }
+}
 
 interface NotificationTarget {
   kind: "studio" | "tab";
@@ -260,6 +293,21 @@ async function handleHandoffLoadEpisode(
 async function handleHandoffUploadTrack(
   msg: Extract<BackgroundHandoffMessage, { type: "HANDOFF_UPLOAD_TRACK" }>,
 ): Promise<HandoffUploadTrackResponse> {
+  await ensureDedupHydrated();
+  const dedupKey = buildEpisodeTrackDedupKey(
+    msg.projectSlug,
+    msg.episodeSlug,
+    msg.track,
+  );
+  if (!trackDeduplicator.tryClaim(dedupKey)) {
+    return {
+      ok: false,
+      skippedDuplicate: true,
+      error: "该曲目已由其他标签页回传或正在上传中，已自动去重跳过。",
+    };
+  }
+
+  let succeeded = false;
   try {
     let bytes: Uint8Array | null = null;
     let mimeType = msg.mimeType || msg.track.mimeType || "audio/mpeg";
@@ -324,6 +372,10 @@ async function handleHandoffUploadTrack(
       activate: "auto",
     });
 
+    succeeded = true;
+    trackDeduplicator.markUploaded(dedupKey);
+    await persistDedupSnapshot();
+
     return {
       ok: true,
       audioVersion: uploaded.audioVersion,
@@ -334,6 +386,10 @@ async function handleHandoffUploadTrack(
       ok: false,
       error: `回填音频到 ChatBeat 失败：${err instanceof Error ? err.message : String(err)}`,
     };
+  } finally {
+    if (!succeeded) {
+      trackDeduplicator.releaseClaim(dedupKey);
+    }
   }
 }
 

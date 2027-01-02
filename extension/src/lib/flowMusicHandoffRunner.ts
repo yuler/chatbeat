@@ -3,10 +3,10 @@ import {
   type FlowMusicHandoffPayload,
 } from "@chatbeat/shared";
 import {
-  captureResponseTurnSnapshot,
-  injectTextIntoFlowMusicComposer,
-  scanFlowMusicAudioTracks,
-  submitFlowMusicComposer,
+  prepareFlowMusicComposer,
+  resolveSongCardSrcViaMutedPlay,
+  submitFlowMusicComposerAndVerify,
+  waitForManualFlowMusicSubmission,
   waitForNewFlowMusicAudio,
 } from "./flowMusicAudio.ts";
 import { findFlowMusicEditor, isElementVisible } from "./flowMusicSelectors.ts";
@@ -31,6 +31,9 @@ export interface HandoffRunnerDeps {
   fetchAudioAsBase64: FetchAudioAsBase64Fn;
   sendBackgroundMessage?: <T>(message: BackgroundHandoffMessage) => Promise<T>;
   editorTimeoutMs?: number;
+  sendReadyTimeoutMs?: number;
+  submitVerifyTimeoutMs?: number;
+  manualSubmitTimeoutMs?: number;
   audioTimeoutMs?: number;
   audioSettleMs?: number;
 }
@@ -493,6 +496,7 @@ export function startFlowMusicHandoffSession(
   async function uploadSingleTrack(
     track: DetectedAudioTrack,
     meta: { styleName: string; styleShortName: string; bpm?: number; chatUrl: string },
+    signal?: AbortSignal,
   ): Promise<HandoffUploadTrackResponse> {
     if (track.requiresDownloadClick) {
       return {
@@ -518,12 +522,26 @@ export function startFlowMusicHandoffSession(
         bpm: meta.bpm,
         chatUrl: meta.chatUrl,
       });
-      if (directRes.ok || !directRes.needsContentFetch) {
+      if (directRes.ok || directRes.skippedDuplicate || !directRes.needsContentFetch) {
         return directRes;
       }
     }
 
-    const fetched = await deps.fetchAudioAsBase64(track.src, track.filename);
+    let fetched = await deps.fetchAudioAsBase64(track.src, track.filename);
+    let resolvedTrack = track;
+
+    // Fallback ONLY when direct media.flowmusic.app/clips/<clipId>.m4a fails:
+    // muted-play the song card to capture the live clip URL from global <audio> / resource timings.
+    if (!fetched.ok && track.clipId) {
+      const fallbackSrc = await resolveSongCardSrcViaMutedPlay(document, track.clipId, {
+        signal,
+      });
+      if (fallbackSrc && fallbackSrc !== track.src) {
+        resolvedTrack = { ...track, src: fallbackSrc };
+        fetched = await deps.fetchAudioAsBase64(fallbackSrc, track.filename);
+      }
+    }
+
     if (!fetched.ok) {
       return { ok: false, error: fetched.error };
     }
@@ -534,7 +552,7 @@ export function startFlowMusicHandoffSession(
       episodeSlug: payload.episodeSlug,
       jobId: payload.jobId,
       apiUrl: resolvedApiUrl,
-      track,
+      track: resolvedTrack,
       base64: fetched.base64,
       mimeType: fetched.mimeType,
       filename: fetched.filename,
@@ -681,23 +699,22 @@ export function startFlowMusicHandoffSession(
         return;
       }
 
-      // 3. Inject prompt & capture baseline before submit
+      // 3. Hydration-safe prompt injection & wait for Send button to become enabled
       hud.render({
         variant: "running",
         subtitle: displayLabel,
-        message: "正在填入风格提示词与歌词...",
+        message: "正在填入风格提示词与歌词并等待发送按钮就绪...",
         showAbort: true,
       });
 
-      const baselineKeys = scanFlowMusicAudioTracks(document).map((t) => t.key);
-      const baselineTurn = captureResponseTurnSnapshot(document);
+      const prepared = await prepareFlowMusicComposer(document, loaded.promptText, {
+        readyTimeoutMs: deps.sendReadyTimeoutMs ?? 15_000,
+        signal,
+      });
+      if (signal.aborted || prepared.aborted) return;
 
-      const injected = injectTextIntoFlowMusicComposer(
-        document,
-        loaded.promptText,
-      );
-      if (!injected.ok) {
-        const msg = injected.error || "自动填入提示词失败。";
+      if (!prepared.ok) {
+        const msg = prepared.error || "自动填入提示词失败。";
         reportJobStatus("error", {
           episodeTitle,
           styleName,
@@ -725,36 +742,76 @@ export function startFlowMusicHandoffSession(
         return;
       }
 
-      if (!(await sleep(350, signal))) return;
+      if (!(await sleep(200, signal))) return;
 
-      // 4. Submit composer
+      // 4. Submit composer & strictly verify Flow Music accepted the request
       hud.render({
         variant: "running",
         subtitle: displayLabel,
-        message: "正在发送生成请求...",
+        message: "正在发送生成请求并校验新对话启动...",
         showAbort: true,
       });
 
-      const submitted = submitFlowMusicComposer(document);
+      let wasManualTakeover = false;
+      const submitted = await submitFlowMusicComposerAndVerify(document, {
+        verifyTimeoutMs: deps.submitVerifyTimeoutMs ?? 12_000,
+        signal,
+        getUrl: () => window.location.href,
+      });
+      if (signal.aborted || submitted.aborted) return;
+
       if (!submitted.ok) {
-        const msg = submitted.error || "自动发送失败，请手动点击发送按钮。";
+        // Never fall through to audio capture or steal focus; keep tab open, notify Studio,
+        // and watch for manual Send so we seamlessly take over once the user clicks Send.
+        wasManualTakeover = true;
+        const reason = submitted.error || "未能确认自动发送成功";
+        const notifyMsg = `${reason}；请切到此标签页手动点击发送（发送后将自动接管监听并回传）`;
         reportJobStatus("error", {
           episodeTitle,
           styleName,
           styleShortName,
-          error: msg,
+          error: notifyMsg,
         });
         hud.render({
-          variant: "error",
+          variant: "aborted",
           subtitle: displayLabel,
-          message: msg,
+          message: "未能自动发送，请点击页面发送按钮",
+          detail: `${reason}。扩展已保持监听（不会误抓旧歌，也不会自动关闭此页）：你手动点发送后，会自动等待生成并回传到 ChatBeat。`,
+          showAbort: true,
           showRetry: true,
           showOpenStudio: true,
         });
-        return;
+
+        const manualWait = await waitForManualFlowMusicSubmission(
+          document,
+          submitted.baseline,
+          {
+            timeoutMs: deps.manualSubmitTimeoutMs ?? 600_000,
+            signal,
+            getUrl: () => window.location.href,
+          },
+        );
+        if (signal.aborted || manualWait.aborted) return;
+        if (!manualWait.ok) {
+          hud.render({
+            variant: "error",
+            subtitle: displayLabel,
+            message: manualWait.error || "等待手动发送超时。",
+            detail: "完整提示词已在剪贴板中，随时可手动发送或点击重试。",
+            showRetry: true,
+            showOpenStudio: true,
+          });
+          return;
+        }
+
+        reportJobStatus("running", {
+          episodeTitle,
+          styleName,
+          styleShortName,
+        });
       }
 
-      // 5. Wait for generated audio tracks
+      // 5. Wait for newly generated song cards in main session (never #player / sidepanel)
       const startedAt = Date.now();
       const renderWaiting = () => {
         const secs = Math.max(0, Math.round((Date.now() - startedAt) / 1000));
@@ -762,9 +819,10 @@ export function startFlowMusicHandoffSession(
           variant: "running",
           subtitle: displayLabel,
           message: `等待 Flow Music 生成音频（${secs}s）...`,
-          detail: shouldAutoClose
-            ? "通常需要 30~90 秒，生成并回填成功后将自动关闭此标签页。"
-            : "通常需要 30~90 秒，生成完成后将自动回填到 ChatBeat。",
+          detail:
+            shouldAutoClose && !wasManualTakeover
+              ? "通常需要 30~90 秒，生成并回填成功后将自动关闭此标签页。"
+              : "通常需要 30~90 秒，生成完成后将自动回填到 ChatBeat（保留此标签页）。",
           showAbort: true,
         });
       };
@@ -772,10 +830,11 @@ export function startFlowMusicHandoffSession(
       elapsedTimer = window.setInterval(renderWaiting, 1000);
 
       const waitRes = await waitForNewFlowMusicAudio(document, {
-        baselineKeys,
-        baselineTurn,
+        baselineKeys: submitted.baselineKeys,
+        baselineTurn: submitted.baselineTurn,
+        baselineSongIds: submitted.baseline.songIds,
         timeoutMs: deps.audioTimeoutMs ?? 240_000,
-        settleMs: deps.audioSettleMs ?? 4_500,
+        settleMs: deps.audioSettleMs ?? 5_000,
         signal,
         getChatUrl: () => window.location.href,
       });
@@ -805,6 +864,7 @@ export function startFlowMusicHandoffSession(
       // 6. Upload generated tracks back to ChatBeat
       const uploadedLabels: string[] = [];
       const uploadedVersionIds: string[] = [];
+      let skippedDuplicateCount = 0;
       let anyActivated = false;
       let lastUploadError = "";
 
@@ -818,22 +878,37 @@ export function startFlowMusicHandoffSession(
           showAbort: true,
         });
 
-        const res = await uploadSingleTrack(track, {
-          styleName,
-          styleShortName,
-          bpm: loaded.bpm,
-          chatUrl: waitRes.chatUrl || window.location.href,
-        });
+        const res = await uploadSingleTrack(
+          track,
+          {
+            styleName,
+            styleShortName,
+            bpm: loaded.bpm,
+            chatUrl: waitRes.chatUrl || window.location.href,
+          },
+          signal,
+        );
         if (res.ok) {
           uploadedLabels.push(res.audioVersion.label);
           uploadedVersionIds.push(res.audioVersion.id);
           if (res.activated) anyActivated = true;
+        } else if (res.skippedDuplicate) {
+          skippedDuplicateCount += 1;
         } else {
           lastUploadError = res.error;
         }
       }
 
       if (uploadedLabels.length === 0) {
+        if (skippedDuplicateCount > 0) {
+          hud.render({
+            variant: "success",
+            subtitle: displayLabel,
+            message: "检测到该曲目已回传过，已自动去重跳过。",
+            showOpenStudio: true,
+          });
+          return;
+        }
         const msg = lastUploadError || "检测到音频但回填失败。";
         reportJobStatus("error", {
           episodeTitle,
@@ -861,7 +936,7 @@ export function startFlowMusicHandoffSession(
         uploadedVersionIds,
       });
 
-      if (shouldAutoClose) {
+      if (shouldAutoClose && !wasManualTakeover) {
         hud.render({
           variant: "success",
           subtitle: displayLabel,
@@ -881,9 +956,11 @@ export function startFlowMusicHandoffSession(
         variant: "success",
         subtitle: displayLabel,
         message: `已回填 ${uploadedLabels.length} 首配乐（${uploadedLabels.join("、")}）`,
-        detail: anyActivated
-          ? "已自动设为当前剧集生效配乐，点击下方直接返回 ChatBeat 查看。"
-          : "已追加为新配乐版本（未覆盖你当前选中的配乐），点击下方返回 ChatBeat 查看。",
+        detail: wasManualTakeover
+          ? "手动发送接管成功，已为你保留当前标签页，点击下方返回 ChatBeat 试听。"
+          : anyActivated
+            ? "已自动设为当前剧集生效配乐，点击下方直接返回 ChatBeat 查看。"
+            : "已追加为新配乐版本（未覆盖你当前选中的配乐），点击下方返回 ChatBeat 查看。",
         showOpenStudio: true,
       });
     } catch (err) {

@@ -62,18 +62,24 @@ export interface FlowMusicSelectorHealth {
 export interface ResponseTurnSnapshot {
   turnCount: number;
   lastTurnKey: string;
+  url?: string;
+  songIds?: string[];
 }
 
 export interface DetectedAudioTrack {
-  /** Deduplication key (canonicalized URL or element signature) */
+  /** Deduplication key (canonicalized song:<clipId> or URL/element signature) */
   key: string;
+  /** Flow Music clip UUID extracted from div#song-<uuid> when detected from a chat card */
+  clipId?: string;
+  /** Where this track was discovered */
+  source?: "song-card" | "audio-element" | "media-link" | "download-button";
   /** Direct URL if available (https://, blob:, data:) */
   src: string;
   /** Suggested filename */
   filename: string;
   /** MIME type if known */
   mimeType: string;
-  /** Duration in seconds if readable from HTMLAudioElement */
+  /** Duration in seconds if readable from song card or HTMLAudioElement */
   durationSec?: number;
   /** Whether the track comes from a download button without direct audio src */
   requiresDownloadClick?: boolean;
@@ -101,9 +107,9 @@ export interface WaitForAudioResult {
 export type ContentMessage =
   | { type: "HEALTH_CHECK" }
   | { type: "START_NEW_CHAT" }
-  | { type: "INJECT_COMPOSER"; text: string }
-  | { type: "SUBMIT_COMPOSER" }
-  | { type: "SCAN_AUDIO_TRACKS" }
+  | { type: "INJECT_COMPOSER"; text: string; waitForSendReadyMs?: number }
+  | { type: "SUBMIT_COMPOSER"; verifyTimeoutMs?: number }
+  | { type: "SCAN_AUDIO_TRACKS"; mode?: "latest-group" | "all" }
   | {
       type: "WAIT_FOR_NEW_AUDIO";
       baselineKeys: string[];
@@ -113,6 +119,7 @@ export type ContentMessage =
     }
   | { type: "ABORT_WAIT_AUDIO" }
   | { type: "FETCH_AUDIO_AS_BASE64"; src: string; filename?: string }
+  | { type: "RESOLVE_SONG_TRACK_SRC"; clipId: string }
   | { type: "TRIGGER_AUDIO_DOWNLOAD"; downloadButtonIndex: number };
 
 export type BackgroundHandoffMessage =
@@ -192,6 +199,7 @@ export type HandoffUploadTrackResponse =
       ok: false;
       error: string;
       needsContentFetch?: boolean;
+      skippedDuplicate?: boolean;
     };
 
 export type BatchPauseDecision = "retry" | "skip" | "abort";

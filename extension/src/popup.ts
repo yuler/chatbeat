@@ -261,13 +261,29 @@ async function fetchTrackBytes(track: DetectedAudioTrack): Promise<{
     }
   }
 
-  const res = await sendTabMessage<
+  let res = await sendTabMessage<
     ({ ok: true } & FetchedAudioPayload) | { ok: false; error: string }
   >({
     type: "FETCH_AUDIO_AS_BASE64",
     src: track.src,
     filename: track.filename,
   });
+
+  if ((!res || !res.ok) && track.clipId) {
+    const resolved = await sendTabMessage<{ ok: boolean; src?: string }>({
+      type: "RESOLVE_SONG_TRACK_SRC",
+      clipId: track.clipId,
+    });
+    if (resolved?.ok && resolved.src && resolved.src !== track.src) {
+      res = await sendTabMessage<
+        ({ ok: true } & FetchedAudioPayload) | { ok: false; error: string }
+      >({
+        type: "FETCH_AUDIO_AS_BASE64",
+        src: resolved.src,
+        filename: track.filename,
+      });
+    }
+  }
 
   if (!res || !res.ok) {
     throw new Error(res && "error" in res ? res.error : "无法读取音频文件数据。");
@@ -276,7 +292,7 @@ async function fetchTrackBytes(track: DetectedAudioTrack): Promise<{
   return {
     bytes: base64ToUint8Array(res.base64),
     mimeType: res.mimeType || track.mimeType || "audio/mpeg",
-    filename: res.filename || track.filename || "gemini-music.mp3",
+    filename: res.filename || track.filename || "flowmusic.m4a",
   };
 }
 
@@ -687,7 +703,7 @@ async function startBatchGeneration(): Promise<void> {
           baselineKeys,
           baselineTurn,
           timeoutMs: 180_000,
-          settleMs: 2_000,
+          settleMs: 5_000,
         });
       },
       uploadTracks: async (tracks, meta) => {
@@ -901,9 +917,9 @@ btnStepCapture.addEventListener("click", async () => {
       ok: boolean;
       tracks: DetectedAudioTrack[];
       chatUrl: string;
-    }>({ type: "SCAN_AUDIO_TRACKS" });
+    }>({ type: "SCAN_AUDIO_TRACKS", mode: "latest-group" });
     if (!scan?.tracks?.length) {
-      showToast("当前页未检测到音频元素，可先下载到本地再用下方按钮回填。");
+      showToast("当前对话主区未检测到已生成的曲目卡片，可等待生成完成后再抓，或手动上传。");
       return;
     }
     const note = formatAudioVersionNote({

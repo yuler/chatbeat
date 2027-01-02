@@ -1,9 +1,10 @@
 import {
   clickFlowMusicNewChat,
-  injectTextIntoFlowMusicComposer,
   mimeToExt,
+  prepareFlowMusicComposer,
+  resolveSongCardSrcViaMutedPlay,
   scanFlowMusicAudioTracks,
-  submitFlowMusicComposer,
+  submitFlowMusicComposerAndVerify,
   waitForNewFlowMusicAudio,
 } from "./lib/flowMusicAudio.ts";
 import { maybeStartFlowMusicHandoff } from "./lib/flowMusicHandoffRunner.ts";
@@ -100,17 +101,33 @@ const handler: MessageHandler = (message, _sender, sendResponse) => {
     }
 
     case "INJECT_COMPOSER": {
-      sendResponse(injectTextIntoFlowMusicComposer(document, message.text));
-      return false;
+      void prepareFlowMusicComposer(document, message.text, {
+        readyTimeoutMs: message.waitForSendReadyMs ?? 15_000,
+      }).then(sendResponse);
+      return true;
     }
 
     case "SUBMIT_COMPOSER": {
-      sendResponse(submitFlowMusicComposer(document));
-      return false;
+      void submitFlowMusicComposerAndVerify(document, {
+        verifyTimeoutMs: message.verifyTimeoutMs ?? 12_000,
+        getUrl: () => window.location.href,
+      }).then((res) => {
+        sendResponse({
+          ok: res.ok,
+          verified: res.verified,
+          method: res.method,
+          baselineTurn: res.baselineTurn,
+          baselineKeys: res.baselineKeys,
+          error: res.error,
+        });
+      });
+      return true;
     }
 
     case "SCAN_AUDIO_TRACKS": {
-      const tracks = scanFlowMusicAudioTracks(document);
+      const tracks = scanFlowMusicAudioTracks(document, {
+        latestGroupOnly: message.mode !== "all",
+      });
       sendResponse({ ok: true, tracks, chatUrl: window.location.href });
       return false;
     }
@@ -124,8 +141,9 @@ const handler: MessageHandler = (message, _sender, sendResponse) => {
       void waitForNewFlowMusicAudio(document, {
         baselineKeys: message.baselineKeys,
         baselineTurn: message.baselineTurn,
+        baselineSongIds: message.baselineTurn?.songIds,
         timeoutMs: message.timeoutMs,
-        settleMs: message.settleMs,
+        settleMs: message.settleMs ?? 5_000,
         signal: ctrl.signal,
         getChatUrl: () => window.location.href,
       }).then((res) => {
@@ -148,6 +166,13 @@ const handler: MessageHandler = (message, _sender, sendResponse) => {
 
     case "FETCH_AUDIO_AS_BASE64": {
       void fetchAudioAsBase64(message.src, message.filename).then(sendResponse);
+      return true;
+    }
+
+    case "RESOLVE_SONG_TRACK_SRC": {
+      void resolveSongCardSrcViaMutedPlay(document, message.clipId).then((src) => {
+        sendResponse({ ok: Boolean(src), src: src ?? undefined });
+      });
       return true;
     }
 
