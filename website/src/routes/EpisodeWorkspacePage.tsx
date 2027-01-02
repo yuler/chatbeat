@@ -1,9 +1,13 @@
 import {
+  BUILTIN_MEME_PACK,
   DEFAULT_EFFECT_DURATIONS,
   DEFAULT_LYRIC_POSITION,
+  directSceneMessages,
   FEATURED_CAMERA_EFFECTS,
   FEATURED_LYRIC_STYLES,
   FEATURED_SCENE_TRANSITIONS,
+  FEATURED_STRIP_MOTIONS,
+  FEATURED_STRIP_VFX,
   formatSec,
   getEffectDurationSec,
   getNextTransitionSeed,
@@ -15,14 +19,22 @@ import {
   type CameraEffectType,
   type CharacterWithUsage,
   type ChatMessage,
+  type DirectedMessageCue,
   type EpisodeScript,
   type FeaturedCameraEffectType,
+  type FeaturedStripMotionPreset,
+  type FeaturedStripVfxBackdrop,
   type LyricAnimationStyle,
   type LyricPosition,
   type LyricStyle,
+  type MemeAsset,
   type Participant,
   type ResolvedSceneTransition,
   type SceneTransition,
+  type StageMode,
+  type StripMotionPreset,
+  type StripVfxBackdrop,
+  type StripWallpaperPreset,
   type ThemeMode,
 } from "@chatbeat/shared";
 import { Player, type CallbackListener, type PlayerRef } from "@remotion/player";
@@ -33,6 +45,8 @@ import {
   Clapperboard,
   Code2,
   Download,
+  Film,
+  ImagePlus,
   Info,
   ListVideo,
   LocateFixed,
@@ -53,6 +67,7 @@ import { useNavigate, useParams, useSearchParams } from "react-router";
 import { CharacterAvatar } from "@/components/CharacterAvatar";
 import { EpisodeCharactersPanel } from "@/components/EpisodeCharactersPanel";
 import { ExportVideoDialog } from "@/components/ExportVideoDialog";
+import { MemeLibraryDialog } from "@/components/MemeLibraryDialog";
 import {
   GoogleFlowMusicLogo,
   MusicPromptPanel,
@@ -89,6 +104,42 @@ import { cn } from "@/lib/utils";
 import { ChatBeatComposition } from "@/remotion/ChatBeatComposition";
 
 type CueFilter = "all" | "message" | "effect" | "lyric";
+
+const STRIP_MOTION_LABELS: Record<StripMotionPreset, string> = {
+  auto: "自动",
+  pop: "居中弹出",
+  "clone-stack": "6行刷屏",
+  "stamp-pile": "盖章叠满屏",
+  "echo-trail": "三层重影",
+  "pan-scan": "特写扫词",
+  "wipe-reveal": "擦除显现",
+  "wave-ribbon": "波浪丝带",
+  "page-curl": "3D卷页",
+  "whip-slide": "高速横甩",
+  "diag-tilt": "斜切滑入",
+  "mirror-tile": "倾斜平铺",
+  "rgb-scream": "高音色散",
+};
+
+const STRIP_VFX_LABELS: Record<StripVfxBackdrop, string> = {
+  auto: "自动",
+  none: "黑底",
+  fire: "红火焰",
+  hearts: "粉爱心",
+  speedlines: "速度线",
+  sparks: "电火花",
+  impact: "冲击线",
+};
+
+const STRIP_WALLPAPER_OPTIONS: ReadonlyArray<{
+  value: StripWallpaperPreset;
+  label: string;
+}> = [
+  { value: "default", label: "默认微信" },
+  { value: "midnight-wave", label: "深海波纹" },
+  { value: "obsidian", label: "暗黑曜石" },
+  { value: "warm-paper", label: "暖白纸感" },
+];
 
 const CUE_FILTER_OPTIONS: ReadonlyArray<{ value: CueFilter; label: string }> = [
   { value: "all", label: "全部事件" },
@@ -319,6 +370,25 @@ export function EpisodeWorkspacePage() {
   const [cueFilter, setCueFilter] = useState<CueFilter>("all");
   const [statusText, setStatusText] = useState<string>("");
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
+  const [memeDialogOpen, setMemeDialogOpen] = useState(false);
+  const [memes, setMemes] = useState<MemeAsset[]>(() => [...BUILTIN_MEME_PACK]);
+
+  useEffect(() => {
+    let active = true;
+    api.memes
+      .list()
+      .then((list) => {
+        if (active && list.length > 0) {
+          setMemes(list);
+        }
+      })
+      .catch(() => {
+        // Fallback to BUILTIN_MEME_PACK
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
   const [selectedFrame, setSelectedFrame] = useState<IPhoneFrameVariant | null>(
     () => readSavedPhoneFrame(),
   );
@@ -539,6 +609,96 @@ export function EpisodeWorkspacePage() {
     if (!script) return {} as Record<string, LyricAnimationStyle>;
     return resolveLyricStyles(script.lyrics, script.slug);
   }, [script]);
+
+  const directedMessageMap = useMemo(() => {
+    const map: Record<string, DirectedMessageCue> = {};
+    if (!script) return map;
+    const sorted = getSortedScenes(script);
+    for (let i = 0; i < sorted.length; i++) {
+      const sc = sorted[i];
+      const nextStart =
+        i + 1 < sorted.length ? sorted[i + 1].startTime : script.durationSec;
+      const { cues: directedCues } = directSceneMessages(
+        sc,
+        nextStart,
+        script.lyrics ?? [],
+        script.slug,
+        memes,
+      );
+      for (const dc of directedCues) {
+        map[`${sc.id}:${dc.message.id}`] = dc;
+      }
+    }
+    return map;
+  }, [script, memes]);
+
+  const activeStageMode: StageMode = script?.stageMode ?? "phone";
+
+  const handleChangeStageMode = useCallback((nextMode: StageMode) => {
+    setScript((prev) => {
+      if (!prev) return prev;
+      const next: EpisodeScript = {
+        ...prev,
+        stageMode: nextMode,
+      };
+      setJsonDraft(JSON.stringify(next, null, 2));
+      return next;
+    });
+    setStatusText(
+      nextMode === "strip"
+        ? "已切换：爆款切片舞台（气泡即歌词）"
+        : "已切换：全屏原生微信舞台",
+    );
+  }, []);
+
+  const handleChangeStripWallpaper = useCallback(
+    (nextWallpaper: StripWallpaperPreset) => {
+      setScript((prev) => {
+        if (!prev) return prev;
+        const next: EpisodeScript = {
+          ...prev,
+          stripWallpaper: nextWallpaper,
+        };
+        setJsonDraft(JSON.stringify(next, null, 2));
+        return next;
+      });
+      const label =
+        STRIP_WALLPAPER_OPTIONS.find((o) => o.value === nextWallpaper)?.label ??
+        nextWallpaper;
+      setStatusText(`切片壁纸已改为：${label}`);
+    },
+    [],
+  );
+
+  const handleUpdateMessageStripConfig = useCallback(
+    (
+      sceneId: string,
+      messageId: string,
+      patch: Partial<Pick<ChatMessage, "motion" | "vfx" | "meme">>,
+      notice: string,
+    ) => {
+      setScript((prev) => {
+        if (!prev) return prev;
+        const next: EpisodeScript = {
+          ...prev,
+          scenes: prev.scenes.map((sc) =>
+            sc.id === sceneId
+              ? {
+                  ...sc,
+                  messages: sc.messages.map((m) =>
+                    m.id === messageId ? { ...m, ...patch } : m,
+                  ),
+                }
+              : sc,
+          ),
+        };
+        setJsonDraft(JSON.stringify(next, null, 2));
+        return next;
+      });
+      setStatusText(notice);
+    },
+    [],
+  );
 
   const firstSceneId = useMemo(() => {
     if (!script || script.scenes.length === 0) return null;
@@ -1205,6 +1365,73 @@ export function EpisodeWorkspacePage() {
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          {/* Stage Mode Switcher: Strip Stage vs Full Phone */}
+          <div className="inline-flex h-8 items-center rounded-md border border-border bg-muted/40 p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => handleChangeStageMode("strip")}
+              className={cn(
+                "inline-flex h-7 cursor-pointer items-center gap-1 rounded px-2 font-medium transition-colors",
+                activeStageMode === "strip"
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+              title="爆款切片舞台：黑底居中切片 + 6大动效族 + 梗图伴舞"
+            >
+              <Film className="size-3.5" />
+              <span>切片舞台</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleChangeStageMode("phone")}
+              className={cn(
+                "inline-flex h-7 cursor-pointer items-center gap-1 rounded px-2 font-medium transition-colors",
+                activeStageMode === "phone"
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+              title="全屏原生微信聊天舞台"
+            >
+              <Smartphone className="size-3.5" />
+              <span className="hidden sm:inline">全屏微信</span>
+            </button>
+          </div>
+
+          {activeStageMode === "strip" && (
+            <>
+              <Select
+                value={script.stripWallpaper ?? "default"}
+                items={[...STRIP_WALLPAPER_OPTIONS]}
+                onValueChange={(val) => {
+                  if (val) {
+                    handleChangeStripWallpaper(val as StripWallpaperPreset);
+                  }
+                }}
+              >
+                <SelectTrigger size="sm" className="h-8 w-24 text-xs" aria-label="选择切片壁纸">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent align="end">
+                  {STRIP_WALLPAPER_OPTIONS.map((opt) => (
+                    <SelectItem key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setMemeDialogOpen(true)}
+                title="管理与上传梗图伴舞素材（PNG/WebP/GIF）"
+              >
+                <ImagePlus className="size-3.5" />
+                <span className="hidden md:inline">梗图库 ({memes.length})</span>
+              </Button>
+            </>
+          )}
+
           <Button
             variant="outline"
             size="sm"
@@ -1320,6 +1547,7 @@ export function EpisodeWorkspacePage() {
                   script: { ...script, theme: wechatTheme },
                   projectSlug,
                   characters: allCharacters,
+                  memes,
                   charactersBaseUrl: "",
                   episodeBaseUrl: "",
                 }}
@@ -1334,7 +1562,8 @@ export function EpisodeWorkspacePage() {
               />
 
               {/* Interactive drag-and-drop subtitle locator overlay */}
-              {script.lyrics.length > 0 && (
+              {script.lyrics.length > 0 &&
+                (activeStageMode !== "strip" || Boolean(script.showLyricsInStrip)) && (
                 <>
                   {isDraggingLyric && lyricSnapGuides.xCenter && (
                     <div
@@ -1715,6 +1944,17 @@ export function EpisodeWorkspacePage() {
                         ]
                       : [];
 
+                  const msgObj =
+                    cue.kind === "message" && cue.sceneId
+                      ? script.scenes
+                          .find((s) => s.id === cue.sceneId)
+                          ?.messages.find((m) => m.id === cue.targetId)
+                      : undefined;
+                  const directedMsg =
+                    cue.kind === "message" && cue.sceneId
+                      ? directedMessageMap[`${cue.sceneId}:${cue.targetId}`]
+                      : undefined;
+
                   const effectObj =
                     cue.kind === "effect"
                       ? script.effects?.find((ef) => ef.id === cue.targetId)
@@ -1868,6 +2108,173 @@ export function EpisodeWorkspacePage() {
                       </span>
                       <div className="flex min-w-0 items-center justify-between gap-2">
                         <span className="truncate">{cue.label}</span>
+
+                        {activeStageMode === "strip" &&
+                          cue.kind === "message" &&
+                          cue.sceneId &&
+                          msgObj && (
+                            <div
+                              className="flex shrink-0 items-center gap-1"
+                              onClick={(e) => e.stopPropagation()}
+                              onKeyDown={(e) => e.stopPropagation()}
+                            >
+                              {/* Motion preset */}
+                              <Select
+                                value={msgObj.motion ?? "auto"}
+                                items={[
+                                  {
+                                    value: "auto",
+                                    label: `动效:自动(${directedMsg ? STRIP_MOTION_LABELS[directedMsg.motion] : ""})`,
+                                  },
+                                  ...FEATURED_STRIP_MOTIONS.map((m) => ({
+                                    value: m,
+                                    label: STRIP_MOTION_LABELS[m],
+                                  })),
+                                ]}
+                                onValueChange={(value) => {
+                                  if (value && cue.sceneId) {
+                                    const nextMotion = value as StripMotionPreset;
+                                    handleUpdateMessageStripConfig(
+                                      cue.sceneId,
+                                      msgObj.id,
+                                      { motion: nextMotion },
+                                      `气泡动效已设为：${STRIP_MOTION_LABELS[nextMotion]}`,
+                                    );
+                                  }
+                                }}
+                              >
+                                <SelectTrigger size="sm" aria-label="选择气泡动效">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent align="end">
+                                  <SelectItem value="auto">
+                                    动效:自动(
+                                    {directedMsg
+                                      ? STRIP_MOTION_LABELS[directedMsg.motion]
+                                      : ""}
+                                    )
+                                  </SelectItem>
+                                  {FEATURED_STRIP_MOTIONS.map((m: FeaturedStripMotionPreset) => (
+                                    <SelectItem key={m} value={m}>
+                                      {STRIP_MOTION_LABELS[m]}
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+
+                              {/* VFX backdrop */}
+                              <Select
+                                value={msgObj.vfx ?? "auto"}
+                                items={[
+                                  {
+                                    value: "auto",
+                                    label: `氛围:自动(${directedMsg ? STRIP_VFX_LABELS[directedMsg.vfx] : "黑底"})`,
+                                  },
+                                  ...FEATURED_STRIP_VFX.map((v) => ({
+                                    value: v,
+                                    label: STRIP_VFX_LABELS[v],
+                                  })),
+                                ]}
+                                onValueChange={(value) => {
+                                  if (value && cue.sceneId) {
+                                    const nextVfx = value as StripVfxBackdrop;
+                                    handleUpdateMessageStripConfig(
+                                      cue.sceneId,
+                                      msgObj.id,
+                                      { vfx: nextVfx },
+                                      `氛围特效已设为：${STRIP_VFX_LABELS[nextVfx]}`,
+                                    );
+                                  }
+                                }}
+                              >
+                                <SelectTrigger size="sm" aria-label="选择情绪氛围特效">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent align="end">
+                                  <SelectItem value="auto">
+                                    氛围:自动(
+                                    {directedMsg
+                                      ? STRIP_VFX_LABELS[directedMsg.vfx]
+                                      : "黑底"}
+                                    )
+                                  </SelectItem>
+                                  {FEATURED_STRIP_VFX.map((v: FeaturedStripVfxBackdrop) => (
+                                    <SelectItem key={v} value={v}>
+                                      {STRIP_VFX_LABELS[v]}
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+
+                              {/* Meme companion */}
+                              <Select
+                                value={msgObj.meme?.id ?? "auto"}
+                                items={[
+                                  {
+                                    value: "auto",
+                                    label: directedMsg?.meme
+                                      ? `梗图:自动(${memes.find((x) => x.id === directedMsg.meme?.id)?.name ?? "有"})`
+                                      : "梗图:自动(无)",
+                                  },
+                                  { value: "none", label: "无梗图" },
+                                  ...memes.map((mm) => ({
+                                    value: mm.id,
+                                    label: mm.name,
+                                  })),
+                                ]}
+                                onValueChange={(value) => {
+                                  if (value && cue.sceneId) {
+                                    if (value === "auto") {
+                                      handleUpdateMessageStripConfig(
+                                        cue.sceneId,
+                                        msgObj.id,
+                                        { meme: undefined },
+                                        "梗图伴舞已恢复自动导演",
+                                      );
+                                    } else if (value === "none") {
+                                      handleUpdateMessageStripConfig(
+                                        cue.sceneId,
+                                        msgObj.id,
+                                        { meme: { id: "none" } },
+                                        "已关闭该句梗图伴舞",
+                                      );
+                                    } else {
+                                      const picked = memes.find((x) => x.id === value);
+                                      handleUpdateMessageStripConfig(
+                                        cue.sceneId,
+                                        msgObj.id,
+                                        {
+                                          meme: {
+                                            ...msgObj.meme,
+                                            id: value,
+                                            src: picked?.src,
+                                          },
+                                        },
+                                        `梗图已设为：${picked?.name ?? value}`,
+                                      );
+                                    }
+                                  }
+                                }}
+                              >
+                                <SelectTrigger size="sm" aria-label="选择伴舞梗图">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent align="end">
+                                  <SelectItem value="auto">
+                                    {directedMsg?.meme
+                                      ? `梗图:自动(${memes.find((x) => x.id === directedMsg.meme?.id)?.name ?? "有"})`
+                                      : "梗图:自动(无)"}
+                                  </SelectItem>
+                                  <SelectItem value="none">无梗图</SelectItem>
+                                  {memes.map((mm) => (
+                                    <SelectItem key={mm.id} value={mm.id}>
+                                      {mm.name}
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            </div>
+                          )}
 
                         {cue.kind === "scene" && sceneObj && !isFirstScene && (
                           <div
@@ -2103,6 +2510,13 @@ export function EpisodeWorkspacePage() {
         fps={fps}
         durationSec={script.durationSec}
         onSaveBeforeExport={handleSaveToDisk}
+      />
+
+      <MemeLibraryDialog
+        open={memeDialogOpen}
+        onOpenChange={setMemeDialogOpen}
+        memes={memes}
+        onMemesChange={setMemes}
       />
     </div>
   );

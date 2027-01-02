@@ -16,6 +16,7 @@ Guidelines for coding agents working in `chatbeat`.
 - `mise run setup` — install dependencies
 - `mise run dev` — start Go API server (`chatbeat serve`) and Vite preview studio together
 - `mise run render -- <project>/<slug>` — render episode to `storage/renders/<project>__<slug>.mp4` (also accepts unique `<slug>`)
+- `mise run align -- <project>/<slug>` — auto-align lyrics, scenes, messages, and effects to real audio via local offline Whisper forced alignment + BPM grid (supports `--dry-run`, `--json`, `--model small|medium|turbo`)
 - `mise run typecheck` — typecheck all workspaces
 - `mise run build` — build website and CLI
 - `mise run test` — run tests (Go CLI, store, and HTTP API server)

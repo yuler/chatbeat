@@ -1,4 +1,5 @@
 export * from "./schema";
+export * from "./viralDirector";
 export * from "./musicPresets";
 export * from "./flowMusicHandoff";
 export * from "./version";

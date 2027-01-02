@@ -1,5 +1,90 @@
 export type ThemeMode = "light" | "dark";
 
+export type StageMode = "phone" | "strip";
+
+export type StripWallpaperPreset =
+  | "default"
+  | "midnight-wave"
+  | "obsidian"
+  | "warm-paper"
+  | "custom";
+
+export type MessageEnergy = "calm" | "normal" | "high" | "climax";
+
+export type MessageMood =
+  | "neutral"
+  | "shock"
+  | "angry"
+  | "beg"
+  | "speechless"
+  | "sweet"
+  | "smug"
+  | "sad"
+  | "gossip"
+  | "crazy";
+
+export type FeaturedStripMotionPreset =
+  | "pop"
+  | "clone-stack"
+  | "stamp-pile"
+  | "echo-trail"
+  | "pan-scan"
+  | "wipe-reveal"
+  | "wave-ribbon"
+  | "page-curl"
+  | "whip-slide"
+  | "diag-tilt"
+  | "mirror-tile"
+  | "rgb-scream";
+
+export type StripMotionPreset = "auto" | FeaturedStripMotionPreset;
+
+export type FeaturedStripVfxBackdrop =
+  | "none"
+  | "fire"
+  | "hearts"
+  | "speedlines"
+  | "sparks"
+  | "impact";
+
+export type StripVfxBackdrop = "auto" | FeaturedStripVfxBackdrop;
+
+export type MemePlacement = "auto" | "top" | "bottom" | "dual";
+
+export type FeaturedMemeMotion =
+  | "bounce"
+  | "wobble"
+  | "slam"
+  | "spin-in"
+  | "pulse"
+  | "shake";
+
+export type MemeMotion = "auto" | FeaturedMemeMotion;
+
+export interface MessageMeme {
+  /** Built-in or uploaded meme id, "auto" for Viral Director, or "none" to explicitly suppress */
+  id?: string;
+  /** Relative asset path under storage/, e.g. "memes/angry-fire.png" */
+  src?: string;
+  /** Optional bold caption printed under/over the meme sticker */
+  caption?: string;
+  placement?: MemePlacement;
+  motion?: MemeMotion;
+  /** Optional scale multiplier (0.5 - 1.8, defaults to 1) */
+  scale?: number;
+}
+
+export interface MemeAsset {
+  id: string;
+  name: string;
+  /** Path relative to storage/, e.g. "memes/beg-kneel.png" */
+  src: string;
+  mood: MessageMood;
+  tags: string[];
+  builtin?: boolean;
+  createdAt?: string;
+}
+
 export type FeaturedSceneTransition =
   | "slide-left"
   | "notif-drop"
@@ -97,6 +182,20 @@ export interface BaseMessage {
   id: string;
   /** Timestamp in seconds when this event triggers */
   time: number;
+  /** Optional end timestamp in seconds (drives pan-scan, wipe-reveal, and sustained VFX in Strip Stage) */
+  endTime?: number;
+  /** Optional beat-group ID to accumulate 1-3 consecutive messages in the same Strip Stage frame */
+  groupId?: string;
+  /** Declarative mood hint for Viral Director */
+  mood?: MessageMood;
+  /** Declarative vocal energy hint for Viral Director */
+  energy?: MessageEnergy;
+  /** Explicit Strip Stage motion preset (defaults to "auto") */
+  motion?: StripMotionPreset;
+  /** Explicit Strip Stage full-screen VFX backdrop (defaults to "auto") */
+  vfx?: StripVfxBackdrop;
+  /** Reaction meme / sticker companion for Strip Stage */
+  meme?: MessageMeme;
 }
 
 export interface TextMessage extends BaseMessage {
@@ -189,6 +288,14 @@ export interface ChatScene {
   transition?: SceneTransition;
   /** Deterministic seed used when transition is "random" (or omitted) */
   transitionSeed?: number;
+  /** Optional per-scene stage mode override ("phone" | "strip") */
+  stageMode?: StageMode;
+  /** In strip mode, briefly show the WeChat top NavBar on the opening beat to introduce the contact */
+  showIntroHeader?: boolean;
+  /** Optional per-scene Strip Stage wallpaper preset */
+  stripWallpaper?: StripWallpaperPreset;
+  /** Optional custom wallpaper image path relative to storage/ */
+  stripWallpaperSrc?: string;
   typingSpans?: TypingSpan[];
   messages: ChatMessage[];
 }
@@ -247,6 +354,14 @@ export interface EpisodeScript {
   slug: string;
   title: string;
   theme: ThemeMode;
+  /** Stage rendering mode: "phone" (full iPhone WeChat UI) or "strip" (viral cropped cinema strip stage) */
+  stageMode?: StageMode;
+  /** Whether to show floating LyricOverlay in Strip Stage (defaults to false — Bubble-as-Lyric) */
+  showLyricsInStrip?: boolean;
+  /** Default Strip Stage chat-strip wallpaper preset */
+  stripWallpaper?: StripWallpaperPreset;
+  /** Optional custom wallpaper path relative to storage/ */
+  stripWallpaperSrc?: string;
   fps: number;
   width: number;
   height: number;

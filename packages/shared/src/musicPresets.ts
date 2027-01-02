@@ -11,6 +11,34 @@ export interface MusicStylePreset {
 
 export const MUSIC_STYLE_PRESETS: readonly MusicStylePreset[] = [
   {
+    id: "explosive-comedy-rock",
+    name: "爆裂摇滚 · 情绪过山车（爆款首选）",
+    bpm: 132,
+    summary: "132 BPM · 抖音爆款聊天歌！主歌冷静吐槽→副歌嘶吼飙高音大反差",
+    genreAndStyle:
+      "Explosive Mandarin Comedy Pop-Rock / Arena Funk-Rock anthem for viral vertical WeChat chat singing videos, featuring extreme dynamic contrast (deadpan spoken/conversational verses exploding into soaring, dramatic belting rock choruses) and NO instrumental intro (vocals enter immediately on beat 1 at 0:00)",
+    vocals:
+      "ultra-expressive Mandarin rock vocalist with crystal-clear theatrical diction—deadpan, calm, cheeky conversational phrasing in verses that abruptly explodes into gritty, soaring high-belt rock screams and sustained power notes on punchlines and choruses, punctuated by hilarious abrupt beat-stops and comedic gasps",
+    instrumentation:
+      "tight punchy live rock drums, crunchy overdriven electric guitars, funky slap bass groove, dramatic drum-fill risers, hard silent stop-time breaks right before deadpan punchlines, crashing cymbals on high-note payoffs",
+    moodAndMix:
+      "hilariously over-the-top melodrama, viral Douyin short-video energy, razor-sharp upfront vocals with huge verse-to-chorus emotional whiplash",
+  },
+  {
+    id: "dramatic-funk-roast",
+    name: "魔性 Funk 吐槽 · 灵魂飙歌",
+    bpm: 124,
+    summary: "124 BPM · 闺蜜/情侣互怼神曲！律动贝斯+高能灵魂转音+突然停拍",
+    genreAndStyle:
+      "High-drama Mandarin Funk-Soul Rock / Comedic Groove track built for viral WeChat chat roast videos, with razor-sharp stop-and-go rhythmic breaks and NO instrumental intro (vocals enter immediately on beat 1 at 0:00)",
+    vocals:
+      "theatrical, sassy Mandarin pop-soul vocalist seamlessly flipping between deadpan eye-roll talk-singing, silky falsetto pleading, and explosive raspy high-belt roars on exasperated punchlines",
+    instrumentation:
+      "slapping funky bassline, crisp snapping snare, choppy rhythmic electric guitar, brass horn stabs, sudden full-band freeze-breaks on comedic twists",
+    moodAndMix:
+      "addictive head-nodding groove, peak internet comedy sass, ultra-clear crisp lyrics that hit like punchlines",
+  },
+  {
     id: "minimal-heavy-rap",
     name: "极简重拍 · 复合和声说唱",
     bpm: 108,

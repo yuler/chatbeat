@@ -40,11 +40,39 @@ type Participant struct {
 	IsSelf       *bool  `json:"isSelf,omitempty"`
 }
 
+// MessageMeme configures an optional reaction meme/sticker companion in Strip Stage.
+type MessageMeme struct {
+	ID        string   `json:"id,omitempty"`
+	Src       string   `json:"src,omitempty"`
+	Caption   string   `json:"caption,omitempty"`
+	Placement string   `json:"placement,omitempty"`
+	Motion    string   `json:"motion,omitempty"`
+	Scale     *float64 `json:"scale,omitempty"`
+}
+
+// MemeAsset represents one meme/sticker in storage/memes/.
+type MemeAsset struct {
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Src       string   `json:"src"`
+	Mood      string   `json:"mood"`
+	Tags      []string `json:"tags"`
+	Builtin   bool     `json:"builtin,omitempty"`
+	CreatedAt string   `json:"createdAt,omitempty"`
+}
+
 // ChatMessage is the tagged union for all supported chat message types.
 type ChatMessage struct {
-	ID   string  `json:"id"`
-	Type string  `json:"type"`
-	Time float64 `json:"time"`
+	ID      string       `json:"id"`
+	Type    string       `json:"type"`
+	Time    float64      `json:"time"`
+	EndTime *float64     `json:"endTime,omitempty"`
+	GroupID string       `json:"groupId,omitempty"`
+	Mood    string       `json:"mood,omitempty"`
+	Energy  string       `json:"energy,omitempty"`
+	Motion  string       `json:"motion,omitempty"`
+	VFX     string       `json:"vfx,omitempty"`
+	Meme    *MessageMeme `json:"meme,omitempty"`
 
 	// Shared by sender-attributed messages (text, image, red-packet, transfer, voice)
 	SenderID string `json:"senderId,omitempty"`
@@ -102,9 +130,13 @@ type ChatScene struct {
 	StatusTime     string        `json:"statusTime,omitempty"`
 	Battery        *int          `json:"battery,omitempty"`
 	StartTime      float64       `json:"startTime"`
-	Transition     string        `json:"transition,omitempty"`
-	TransitionSeed *int          `json:"transitionSeed,omitempty"`
-	TypingSpans    []TypingSpan  `json:"typingSpans,omitempty"`
+	Transition        string        `json:"transition,omitempty"`
+	TransitionSeed    *int          `json:"transitionSeed,omitempty"`
+	StageMode         string        `json:"stageMode,omitempty"`
+	ShowIntroHeader   *bool         `json:"showIntroHeader,omitempty"`
+	StripWallpaper    string        `json:"stripWallpaper,omitempty"`
+	StripWallpaperSrc string        `json:"stripWallpaperSrc,omitempty"`
+	TypingSpans       []TypingSpan  `json:"typingSpans,omitempty"`
 	Messages       []ChatMessage `json:"messages"`
 }
 
@@ -163,6 +195,10 @@ type EpisodeScript struct {
 	Slug                 string                 `json:"slug"`
 	Title                string                 `json:"title"`
 	Theme                ThemeMode              `json:"theme"`
+	StageMode            string                 `json:"stageMode,omitempty"`
+	ShowLyricsInStrip    *bool                  `json:"showLyricsInStrip,omitempty"`
+	StripWallpaper       string                 `json:"stripWallpaper,omitempty"`
+	StripWallpaperSrc    string                 `json:"stripWallpaperSrc,omitempty"`
 	FPS                  int                    `json:"fps"`
 	Width                int                    `json:"width"`
 	Height               int                    `json:"height"`

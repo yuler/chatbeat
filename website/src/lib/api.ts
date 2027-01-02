@@ -3,6 +3,8 @@ import type {
   CharacterWithUsage,
   EpisodeScript,
   EpisodeSummary,
+  MemeAsset,
+  MessageMood,
   MusicPromptConfig,
   ProjectWithEpisodes,
   ThemeMode,
@@ -365,6 +367,36 @@ export const api = {
       });
       const data = await parseJson<{ job: RenderJobStatus }>(res);
       return data.job;
+    },
+  },
+
+  memes: {
+    async list(): Promise<MemeAsset[]> {
+      const res = await fetch("/api/memes");
+      const data = await parseJson<{ memes: MemeAsset[] }>(res);
+      return data.memes;
+    },
+
+    async upload(input: {
+      name: string;
+      mood: MessageMood;
+      tags?: string[];
+      dataUrl: string;
+    }): Promise<MemeAsset> {
+      const res = await fetch("/api/memes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      });
+      const data = await parseJson<{ meme: MemeAsset }>(res);
+      return data.meme;
+    },
+
+    async delete(memeId: string): Promise<void> {
+      const res = await fetch(`/api/memes/${memeId}`, {
+        method: "DELETE",
+      });
+      await parseJson<{ ok: boolean }>(res);
     },
   },
 };

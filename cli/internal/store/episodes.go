@@ -342,6 +342,15 @@ func createStarterEpisodeScript(slug, title string, theme model.ThemeMode, proje
 	}
 }
 
+// episodeExtras holds top-level EpisodeScript fields persisted in episodes.extras_json.
+type episodeExtras struct {
+	StageMode         string               `json:"stageMode,omitempty"`
+	ShowLyricsInStrip *bool                `json:"showLyricsInStrip,omitempty"`
+	StripWallpaper    string               `json:"stripWallpaper,omitempty"`
+	StripWallpaperSrc string               `json:"stripWallpaperSrc,omitempty"`
+	LyricPosition     *model.LyricPosition `json:"lyricPosition,omitempty"`
+}
+
 // upsertEpisodeTx writes an episode and syncs its episode_characters and audio_versions tables within tx.
 func upsertEpisodeTx(tx *sql.Tx, projectSlug, episodeSlug string, script *model.EpisodeScript, createdAt, updatedAt string) error {
 	script.Slug = episodeSlug
@@ -408,13 +417,29 @@ func upsertEpisodeTx(tx *sql.Tx, projectSlug, episodeSlug string, script *model.
 		createdAt = updatedAt
 	}
 
+	extrasBytes, err := json.Marshal(episodeExtras{
+		StageMode:         script.StageMode,
+		ShowLyricsInStrip: script.ShowLyricsInStrip,
+		StripWallpaper:    script.StripWallpaper,
+		StripWallpaperSrc: script.StripWallpaperSrc,
+		LyricPosition:     script.LyricPosition,
+	})
+	if err != nil {
+		return err
+	}
+	extrasJSON := string(extrasBytes)
+	if extrasJSON == "{}" {
+		extrasJSON = ""
+	}
+
 	_, err = tx.Exec(`
 		INSERT INTO episodes (
 			project_slug, slug, title, theme, fps, width, height, duration_sec,
 			audio, active_audio_version_id, sound_effects,
 			music_prompt_json, participants_json, scenes_json, effects_json, lyrics_json,
+			extras_json,
 			scene_count, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(project_slug, slug) DO UPDATE SET
 			title = excluded.title,
 			theme = excluded.theme,
@@ -430,12 +455,14 @@ func upsertEpisodeTx(tx *sql.Tx, projectSlug, episodeSlug string, script *model.
 			scenes_json = excluded.scenes_json,
 			effects_json = excluded.effects_json,
 			lyrics_json = excluded.lyrics_json,
+			extras_json = excluded.extras_json,
 			scene_count = excluded.scene_count,
 			updated_at = excluded.updated_at
 	`,
 		projectSlug, episodeSlug, title, theme, script.FPS, script.Width, script.Height, script.DurationSec,
 		script.Audio, script.ActiveAudioVersionID, soundEffects,
 		musicPromptJSON, string(participantsBytes), string(scenesBytes), string(effectsBytes), string(lyricsBytes),
+		extrasJSON,
 		len(scenes), createdAt, updatedAt,
 	)
 	if err != nil {
@@ -755,18 +782,20 @@ func (s *Store) getScriptByKeys(projectSlug, episodeSlug string) (*model.Episode
 	var script model.EpisodeScript
 	var theme string
 	var soundEffects sql.NullInt64
-	var musicPromptRaw, participantsRaw, scenesRaw, effectsRaw, lyricsRaw string
+	var musicPromptRaw, participantsRaw, scenesRaw, effectsRaw, lyricsRaw, extrasRaw string
 
 	err := s.db.QueryRow(`
 		SELECT slug, title, theme, fps, width, height, duration_sec,
 		       audio, active_audio_version_id, sound_effects,
-		       music_prompt_json, participants_json, scenes_json, effects_json, lyrics_json
+		       music_prompt_json, participants_json, scenes_json, effects_json, lyrics_json,
+		       extras_json
 		FROM episodes
 		WHERE project_slug = ? AND slug = ?
 	`, projectSlug, episodeSlug).Scan(
 		&script.Slug, &script.Title, &theme, &script.FPS, &script.Width, &script.Height, &script.DurationSec,
 		&script.Audio, &script.ActiveAudioVersionID, &soundEffects,
 		&musicPromptRaw, &participantsRaw, &scenesRaw, &effectsRaw, &lyricsRaw,
+		&extrasRaw,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("episode %s/%s: %w", projectSlug, episodeSlug, ErrNotFound)
@@ -783,6 +812,17 @@ func (s *Store) getScriptByKeys(projectSlug, episodeSlug string) (*model.Episode
 	if soundEffects.Valid {
 		v := soundEffects.Int64 != 0
 		script.SoundEffects = &v
+	}
+	if strings.TrimSpace(extrasRaw) != "" {
+		var ex episodeExtras
+		if err := json.Unmarshal([]byte(extrasRaw), &ex); err != nil {
+			return nil, fmt.Errorf("unmarshal extras_json: %w", err)
+		}
+		script.StageMode = ex.StageMode
+		script.ShowLyricsInStrip = ex.ShowLyricsInStrip
+		script.StripWallpaper = ex.StripWallpaper
+		script.StripWallpaperSrc = ex.StripWallpaperSrc
+		script.LyricPosition = ex.LyricPosition
 	}
 
 	if strings.TrimSpace(musicPromptRaw) != "" {

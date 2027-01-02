@@ -12,6 +12,7 @@ import {
 import {
   getActiveEffects,
   getActiveLyric,
+  getEffectiveStageMode,
   getSceneIndexAtTime,
   getSortedScenes,
   normalizeSceneTransition,
@@ -22,12 +23,14 @@ import {
   type ChatMessage,
   type ChatScene,
   type EpisodeScript,
+  type MemeAsset,
   type Participant,
   type ResolvedSceneTransition,
 } from "@chatbeat/shared";
 import { evaluateCameraEffects } from "./effects";
 import { LyricOverlay } from "./LyricOverlay";
 import { StatusBar } from "./StatusBar";
+import { StripStageView } from "./StripStageView";
 import { WECHAT_FONT_STACK, WECHAT_THEMES } from "./theme";
 import { resolveAvatarFocusForEffect, WeChatSceneView } from "./WeChatSceneView";
 
@@ -37,6 +40,8 @@ export interface ChatBeatCompositionProps {
   projectSlug?: string;
   /** Global characters used to resolve participants linked via characterId */
   characters?: Character[];
+  /** Optional meme library (built-in + custom uploaded memes) for Strip Stage */
+  memes?: MemeAsset[];
   /** Base URL for global character assets; defaults to Remotion staticFile("characters") */
   charactersBaseUrl?: string;
   /** Base URL for episode assets; defaults to Remotion staticFile("projects/<project>/episodes/<slug>") */
@@ -118,6 +123,7 @@ function summarizeNotifPreview(
 export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
   script,
   characters,
+  memes,
   charactersBaseUrl,
   episodeBaseUrl,
   skipAudio = false,
@@ -154,6 +160,11 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
   const activeIdx = getSceneIndexAtTime(scenes, timeSec);
   const activeScene = scenes[activeIdx];
   const prevScene = activeIdx > 0 ? scenes[activeIdx - 1] : null;
+  const nextScene = activeIdx + 1 < scenes.length ? scenes[activeIdx + 1] : null;
+  const activeStageMode = getEffectiveStageMode(script, activeScene);
+  const prevStageMode = prevScene ? getEffectiveStageMode(script, prevScene) : activeStageMode;
+  const isStripStage = activeStageMode === "strip";
+  const showLyricOverlay = !isStripStage || Boolean(script.showLyricsInStrip);
 
   const rawTransition: ResolvedSceneTransition = activeScene
     ? (resolvedTransitions[activeScene.id] ?? "slide-left")
@@ -465,6 +476,32 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
   }
   const cameraFilter = filterParts.length > 0 ? filterParts.join(" ") : undefined;
 
+  const renderSceneLayer = (
+    sceneItem: ChatScene,
+    sceneIdx: number,
+    nextStart: number,
+    mode: "phone" | "strip",
+  ) =>
+    mode === "strip" ? (
+      <StripStageView
+        script={script}
+        scene={sceneItem}
+        sceneIndex={sceneIdx}
+        nextSceneStartTime={nextStart}
+        participants={participants}
+        palette={palette}
+        assetBaseUrl={assetBaseUrl}
+        memes={memes}
+      />
+    ) : (
+      <WeChatSceneView
+        scene={sceneItem}
+        participants={participants}
+        palette={palette}
+        assetBaseUrl={assetBaseUrl}
+      />
+    );
+
   const prevLayer = inTransition && prevScene && (
     <div
       style={{
@@ -474,12 +511,12 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
         ...prevStyle,
       }}
     >
-      <WeChatSceneView
-        scene={prevScene}
-        participants={participants}
-        palette={palette}
-        assetBaseUrl={assetBaseUrl}
-      />
+      {renderSceneLayer(
+        prevScene,
+        activeIdx - 1,
+        activeScene ? activeScene.startTime : script.durationSec,
+        prevStageMode,
+      )}
       {prevScrimOpacity > 0.005 && (
         <div
           style={{
@@ -502,12 +539,12 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
         ...currStyle,
       }}
     >
-      <WeChatSceneView
-        scene={activeScene}
-        participants={participants}
-        palette={palette}
-        assetBaseUrl={assetBaseUrl}
-      />
+      {renderSceneLayer(
+        activeScene,
+        activeIdx,
+        nextScene ? nextScene.startTime : script.durationSec,
+        activeStageMode,
+      )}
       {currShadeOpacity > 0.005 && (
         <div
           style={{
@@ -550,7 +587,7 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
           height: "100%",
           display: "flex",
           flexDirection: "column",
-          backgroundColor: palette.bg,
+          backgroundColor: isStripStage ? "#000000" : palette.bg,
           transformOrigin: `${fx.originX.toFixed(1)}% ${fx.originY.toFixed(1)}%`,
           transform: hasCameraTransform
             ? `${Math.abs(fx.rotateYDeg) > 0.01 ? `perspective(1400px) rotateY(${fx.rotateYDeg.toFixed(2)}deg) ` : ""}translate(${fx.tx.toFixed(2)}px, ${fx.ty.toFixed(2)}px) scale(${fx.scale.toFixed(4)}) rotate(${fx.rotateDeg.toFixed(2)}deg) skewX(${fx.skewXDeg.toFixed(2)}deg)`
@@ -558,20 +595,26 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
           filter: cameraFilter,
         }}
       >
-        {/* Fixed iOS Status Bar */}
-        <StatusBar
-          timeText={activeScene?.statusTime}
-          battery={activeScene?.battery}
-          palette={palette}
-        />
+        {/* Fixed iOS Status Bar (hidden in Strip Stage for pure black cinema stage) */}
+        {!isStripStage && (
+          <StatusBar
+            timeText={activeScene?.statusTime}
+            battery={activeScene?.battery}
+            palette={palette}
+          />
+        )}
 
-        {/* Full WeChat page stage */}
+        {/* Full WeChat / Strip page stage */}
         <div
           style={{
             flex: 1,
             position: "relative",
             overflow: "hidden",
-            backgroundColor: script.theme === "dark" ? "#050505" : "#141414",
+            backgroundColor: isStripStage
+              ? "#000000"
+              : script.theme === "dark"
+                ? "#050505"
+                : "#141414",
           }}
         >
           {prevOnTop ? (
@@ -763,16 +806,18 @@ export const ChatBeatComposition: React.FC<ChatBeatCompositionProps> = ({
         />
       )}
 
-      {/* 4. Floating kinetic lyric overlay (mid-lower, stroke + hard shadow, no background scrim) */}
-      <LyricOverlay
-        lyric={activeLyric}
-        style={activeLyricStyle}
-        timeSec={timeSec}
-        fps={fps}
-        bpm={bpm}
-        theme={script.theme}
-        position={script.lyricPosition}
-      />
+      {/* 4. Floating kinetic lyric overlay (hidden by default in Strip Stage — Bubble-as-Lyric) */}
+      {showLyricOverlay && (
+        <LyricOverlay
+          lyric={activeLyric}
+          style={activeLyricStyle}
+          timeSec={timeSec}
+          fps={fps}
+          bpm={bpm}
+          theme={script.theme}
+          position={script.lyricPosition}
+        />
+      )}
     </AbsoluteFill>
   );
 };

@@ -9,10 +9,13 @@ description: Produce high-rhythm ChatBeat vertical short-drama episodes using a 
 
 Never write dense 40+ message chat scripts with guessed timestamps *before* the music exists. AI music generators (Google Flow Music / Lyria) decide their own intro length, verse cadence, and beat drops—pre-hardcoded chat timestamps always desync.
 
-Instead, invert the balance:
-- **Music & Lyrics are the main narrative engine**: rich storytelling, emotional吐槽, strong end-rhymes, and punchy rhythmic pauses carry the full story.
-- **WeChat Chat is sparse, high-impact visual proof**: only **2–4 punchy anchor messages per scene** (key lines, images, voice transcripts, recalls, red packets, transfers) popping strictly on the beat.
-- **On-screen `LyricOverlay`** floats cleanly in the mid-lower chat area with thick dark stroke + hard shadow (no grey/black scrim, no `subtext` clutter) and 4 kinetic flash-in styles (`slam`, `double`, `pop-word`, `kinetic-slide`) with `**keyword**` color highlights.
+Instead, choose the right stage mode for the story:
+- **爆款切片舞台 (`stageMode: "strip"`, Default for viral hit videos — 抖音/小红书爆款首选)**:
+  - **Bubble IS the Lyric (气泡即歌词 1:1)**: Every sung line IS a real WeChat chat bubble centered on a pure black / full-screen emotional VFX stage (`showLyricsInStrip: false`, no separate bottom subtitle needed).
+  - **Group-sliced rhythm (`1–3` bubbles per screen)** + **Viral Director Engine** automatically rotates across **12 viral motions** (`clone-stack`, `stamp-pile`, `echo-trail`, `pan-scan`, `wipe-reveal`, `wave-ribbon`, `page-curl`, `whip-slide`, `diag-tilt`, `mirror-tile`, `rgb-scream`, `pop`), **5 full-screen emotional VFX backdrops** (`fire`, `hearts`, `speedlines`, `sparks`, `impact`), and an **independent Meme Companion Track** (`storage/memes/`).
+  - Use `mise run align -- <project>/<slug> --align-messages` (or auto-detected when `stageMode: "strip"` and `lyrics: []`) so Whisper forced alignment populates exact `time` AND `endTime` on every `ChatMessage`.
+- **全屏原生微信模式 (`stageMode: "phone"`, Legacy / narrative monologue mode)**:
+  - **Music & Lyrics are the main narrative engine** with sparse **2–4 punchy anchor messages per scene** and floating `LyricOverlay` (`slam`, `double`, `pop-word`, `kinetic-slide`).
 
 ---
 
@@ -45,9 +48,21 @@ Always include these constraints in `script.musicPrompt.prompt` (prompt template
 - **Minimalist Beat**: `stripped-back minimalist percussion only—punchy dry kick, crisp snapping snare, tight handclaps, subtle sub-bass pulse, dramatic beat stops on pauses; NO intro buildup, NO busy melodic synths, NO cluttered background instruments.`
 
 #### Style Presets (风格预设库 — 在 SKILL 中持续打磨)
-Default to **极简重拍 · 复合和声说唱** unless the episode calls for another vibe:
+Default to **爆裂摇滚 · 情绪过山车（爆款首选）** for `stageMode: "strip"` viral chat-singing videos, or **极简重拍 · 复合和声说唱** for `stageMode: "phone"`:
 
-1. **极简重拍 · 复合和声说唱** (`108 BPM`, Default)
+0. **爆裂摇滚 · 情绪过山车（爆款首选）** (`132 BPM`, Strip Stage Default)
+   - **Genre & Style**: `Explosive Mandarin Comedy Pop-Rock / Arena Funk-Rock anthem for viral vertical WeChat chat singing videos, featuring extreme dynamic contrast (deadpan spoken/conversational verses exploding into soaring, dramatic belting rock choruses) and NO instrumental intro (vocals start immediately on beat 1 at 0:00)`
+   - **Vocals**: `ultra-expressive Mandarin rock vocalist with crystal-clear theatrical diction—deadpan conversational phrasing in verses exploding into gritty, soaring high-belt rock screams and sustained power notes on punchlines and choruses, punctuated by abrupt beat-stops`
+   - **Instrumentation**: `tight punchy live rock drums, crunchy overdriven electric guitars, funky slap bass groove, dramatic drum-fill risers, hard silent stop-time breaks right before deadpan punchlines`
+   - **Mood & Mix**: `hilariously over-the-top melodrama, viral Douyin short-video energy, razor-sharp upfront vocals with huge verse-to-chorus emotional whiplash`
+
+0b. **魔性 Funk 吐槽 · 灵魂飙歌** (`124 BPM`, Strip Stage Roast/Bestie Default)
+   - **Genre & Style**: `High-drama Mandarin Funk-Soul Rock / Comedic Groove track built for viral WeChat chat roast videos, with razor-sharp stop-and-go rhythmic breaks and NO instrumental intro`
+   - **Vocals**: `theatrical, sassy Mandarin pop-soul vocalist flipping between deadpan talk-singing, silky falsetto pleading, and explosive raspy high-belt roars`
+   - **Instrumentation**: `slapping funky bassline, crisp snapping snare, choppy rhythmic electric guitar, brass horn stabs, sudden full-band freeze-breaks`
+   - **Mood & Mix**: `addictive head-nodding groove, peak internet comedy sass, ultra-clear crisp lyrics`
+
+1. **极简重拍 · 复合和声说唱** (`108 BPM`, Phone Mode Default)
    - **Genre & Style**: `Minimalist, beat-driven Mandarin Hip-Hop / Rap with bold layered vocal harmonies, spacious rhythmic pauses, and NO instrumental intro (vocals start immediately on beat 1 at 0:00)`
    - **Vocals**: `one single solo male Mandarin rap vocalist throughout the entire track—loud, booming, resonant, ultra-clear crisp diction, dry upfront lead vocal; unhurried, deliberate half-time rap cadence (NEVER fast or rushed) with crisp 1-to-2 beat rhythmic pauses and staccato gaps between short phrases; tight multi-layered vocal harmonies (stacked unison, octave, and chordal backing harmonies from the same voice) hitting sharply on rhyming line endings and chorus hooks`
    - **Instrumentation**: `stripped-back minimalist percussion only—punchy dry kick, crisp snapping snare, tight handclaps, subtle sub-bass pulse, dramatic beat drops/stops on pauses; NO intro buildup, NO busy melodic synths, NO cluttered background instruments, leaving maximum headroom for the loud clear vocal and layered harmonies`
@@ -95,12 +110,20 @@ Default to **极简重拍 · 复合和声说唱** unless the episode calls for a
   - If the track ends tightly right on the last vocal syllable (<1.0s tail), pad `durationSec` by **+1.5–2.0s** beyond the audio end so the final chat bubble has visual breathing room to settle instead of slamming shut.
 - Register the version in `audioVersions`, and set `audio` and `activeAudioVersionId`.
 
-### 2. Listen & Map Real Timestamps
-- Listen to the MP3 using `read_file` with `AudioOptions` (`StartTime: 0, EndTime: 300000`).
-- Log exact timestamps (to 0.1s–0.5s precision) for:
-  - Intro duration (if any) & first vocal entry
-  - Every section boundary (`[Verse 1]`, `[Pre-Chorus]`, `[Chorus]`, `[Bridge]`, `[Final Chorus]`, `[Outro]`)
-  - Every vocal line start/end, dramatic beat stops/drops, and the exact end of the final vocal syllable vs. the track's instrumental/reverb tail
+### 2. Auto-Align Real Timestamps (Deterministic Forced Alignment + Targeted QA)
+Never estimate timestamps by listening to a full 60–120s track in one shot (multimodal audio estimation drifts by 3–9s after the first minute). Always use the local offline forced-alignment pipeline first:
+
+1. **Run deterministic forced alignment + BPM beat-grid detection**:
+   ```bash
+   mise run align -- <project>/<slug>
+   ```
+   - Uses local offline Whisper forced alignment (`stable-ts`, zero API key) against the episode's known `lyrics[]` (or bootstraps from `musicPrompt.lyrics` if `lyrics[]` is empty).
+   - Automatically detects real BPM & beat phase, snaps scene transitions to the beat grid, cascade-syncs `scenes[]`, `messages[]`, `typingSpans[]`, and `effects[]`, enforces non-overlap / recall / outro-tail constraints, and writes back to SQLite.
+   - Use `--dry-run` to preview or `--json` for structured output; supports `--model small|medium|turbo` and `--offset <sec>`.
+2. **Targeted Agent QA on Flagged Windows Only**:
+   - Check the `Recommended Agent QA Audio Slices` section printed by `mise run align`.
+   - ONLY if lines are flagged (`LOW_CONF`, `LONG_LINE`, `SHORT_LINE`, `GAP_*`), listen to those specific **10–15s audio slices** via `read_file` (`AudioOptions` with exact `StartTime`/`EndTime` in ms) and fine-tune just those lines/bubbles.
+   - For unflagged high-confidence lines, trust the forced-alignment timestamps directly.
 
 ### 3. Build Beat-Locked `script.json`
 - **Scenes (`scenes[]`)**: Set each scene's `startTime` to the exact section transition beat. Use the 4 polished transitions (`slide-left`, `notif-drop`, `snap-cut`, `slide-up`, or `"random"`). Avoid legacy `flip`/`zoom-in`.

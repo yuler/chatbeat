@@ -91,6 +91,7 @@ type renderProps struct {
 	Script            *model.EpisodeScript `json:"script"`
 	ProjectSlug       string               `json:"projectSlug"`
 	Characters        []model.Character    `json:"characters"`
+	Memes             []model.MemeAsset    `json:"memes,omitempty"`
 	CharactersBaseURL string               `json:"charactersBaseUrl,omitempty"`
 	EpisodeBaseURL    string               `json:"episodeBaseUrl,omitempty"`
 	SkipAudio         bool                 `json:"skipAudio,omitempty"`
@@ -128,6 +129,7 @@ func startLocalAssetServer(storageDir string) (string, func(), error) {
 		"audio":   true,
 		"avatars": true,
 		"images":  true,
+		"memes":   true,
 		"sfx":     true,
 	}
 
@@ -200,10 +202,12 @@ func WriteRenderProps(
 	if chars == nil {
 		chars = []model.Character{}
 	}
+	memes, _ := ListAllMemes(st.StorageDir)
 	payload := renderProps{
 		Script:            script,
 		ProjectSlug:       projectSlug,
 		Characters:        chars,
+		Memes:             memes,
 		CharactersBaseURL: assetBaseURL,
 		EpisodeBaseURL:    assetBaseURL,
 		SkipAudio:         skipAudio,

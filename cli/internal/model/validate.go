@@ -52,6 +52,71 @@ var validLyricIntensities = map[string]bool{
 	"drop":   true,
 }
 
+var validStageModes = map[string]bool{
+	"":      true,
+	"phone": true,
+	"strip": true,
+}
+
+var validStripWallpapers = map[string]bool{
+	"":              true,
+	"default":       true,
+	"midnight-wave": true,
+	"obsidian":      true,
+	"warm-paper":    true,
+	"custom":        true,
+}
+
+var validStripMotions = map[string]bool{
+	"":            true,
+	"auto":        true,
+	"pop":         true,
+	"clone-stack": true,
+	"stamp-pile":  true,
+	"echo-trail":  true,
+	"pan-scan":    true,
+	"wipe-reveal": true,
+	"wave-ribbon": true,
+	"page-curl":   true,
+	"whip-slide":  true,
+	"diag-tilt":   true,
+	"mirror-tile": true,
+	"rgb-scream":  true,
+}
+
+var validStripVFX = map[string]bool{
+	"":           true,
+	"auto":       true,
+	"none":       true,
+	"fire":       true,
+	"hearts":     true,
+	"speedlines": true,
+	"sparks":     true,
+	"impact":     true,
+}
+
+var validMessageMoods = map[string]bool{
+	"":           true,
+	"neutral":    true,
+	"shock":      true,
+	"angry":      true,
+	"beg":        true,
+	"speechless": true,
+	"sweet":      true,
+	"smug":       true,
+	"sad":        true,
+	"gossip":     true,
+	"crazy":      true,
+}
+
+var validMessageEnergies = map[string]bool{
+	"":       true,
+	"calm":   true,
+	"normal": true,
+	"high":   true,
+	"climax": true,
+}
+
 var validLyricStyles = map[string]bool{
 	"":              true,
 	"auto":          true,
@@ -78,6 +143,12 @@ func ValidateScript(s *EpisodeScript) ValidationResult {
 	}
 	if s.Theme != ThemeLight && s.Theme != ThemeDark {
 		add("theme", fmt.Sprintf("invalid theme %q (expected \"light\" or \"dark\")", s.Theme))
+	}
+	if !validStageModes[s.StageMode] {
+		add("stageMode", fmt.Sprintf("invalid stageMode %q (expected \"phone\" or \"strip\")", s.StageMode))
+	}
+	if !validStripWallpapers[s.StripWallpaper] {
+		add("stripWallpaper", fmt.Sprintf("invalid stripWallpaper %q", s.StripWallpaper))
 	}
 	if s.FPS <= 0 || s.FPS > 240 {
 		add("fps", fmt.Sprintf("must be between 1 and 240 (got %d)", s.FPS))
@@ -156,6 +227,12 @@ func ValidateScript(s *EpisodeScript) ValidationResult {
 		if !validTransitions[sc.Transition] {
 			add(prefix+".transition", fmt.Sprintf("invalid transition %q", sc.Transition))
 		}
+		if !validStageModes[sc.StageMode] {
+			add(prefix+".stageMode", fmt.Sprintf("invalid stageMode %q", sc.StageMode))
+		}
+		if !validStripWallpapers[sc.StripWallpaper] {
+			add(prefix+".stripWallpaper", fmt.Sprintf("invalid stripWallpaper %q", sc.StripWallpaper))
+		}
 		if sc.Battery != nil && (*sc.Battery < 0 || *sc.Battery > 100) {
 			add(prefix+".battery", fmt.Sprintf("must be between 0 and 100 (got %d)", *sc.Battery))
 		}
@@ -192,6 +269,21 @@ func ValidateScript(s *EpisodeScript) ValidationResult {
 			}
 			if m.Time < 0 {
 				add(mPrefix+".time", fmt.Sprintf("must be >= 0 (got %v)", m.Time))
+			}
+			if m.EndTime != nil && *m.EndTime <= m.Time {
+				add(mPrefix+".endTime", fmt.Sprintf("endTime %v must be > time %v", *m.EndTime, m.Time))
+			}
+			if !validStripMotions[m.Motion] {
+				add(mPrefix+".motion", fmt.Sprintf("invalid strip motion %q", m.Motion))
+			}
+			if !validStripVFX[m.VFX] {
+				add(mPrefix+".vfx", fmt.Sprintf("invalid strip vfx %q", m.VFX))
+			}
+			if !validMessageMoods[m.Mood] {
+				add(mPrefix+".mood", fmt.Sprintf("invalid mood %q", m.Mood))
+			}
+			if !validMessageEnergies[m.Energy] {
+				add(mPrefix+".energy", fmt.Sprintf("invalid energy %q", m.Energy))
 			}
 			if s.DurationSec > 0 && m.Time > s.DurationSec {
 				add(mPrefix+".time", fmt.Sprintf("time %v exceeds episode durationSec %v", m.Time, s.DurationSec))

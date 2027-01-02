@@ -22,6 +22,10 @@ description = "Render an episode to MP4 via Go CLI + Remotion (usage: mise run r
 dir = "cli"
 run = "go run ./cmd/chatbeat episode render"
 
+[tasks.align]
+description = "Auto-align episode lyrics, scenes, messages, and effects to audio via local Whisper forced alignment (usage: mise run align -- demo/christmas-return)"
+run = "uv run --python 3.13 --script scripts/align_episode.py"
+
 [tasks.test]
 description = "Run all tests"
 depends = ["*:test"]

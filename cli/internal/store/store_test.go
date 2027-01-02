@@ -253,3 +253,40 @@ func TestLegacyJSONAutoMigrationAndSnapshotRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected imported project: %+v", proj)
 	}
 }
+
+func TestEpisodeExtrasPersistStripStageFields(t *testing.T) {
+	st := newTempStore(t)
+	if _, err := st.CreateProject(CreateProjectInput{Name: "P", Slug: "p"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, script, err := st.CreateEpisode(CreateEpisodeInput{ProjectSlug: "p", Title: "E", Slug: "e"}); err != nil {
+		t.Fatal(err)
+	} else {
+		yes := true
+		script.StageMode = "strip"
+		script.ShowLyricsInStrip = &yes
+		script.StripWallpaper = "midnight-wave"
+		script.LyricPosition = &model.LyricPosition{X: 40, Y: 60}
+		script.Scenes[0].Messages[0].Motion = "pan-scan"
+		end := 2.5
+		script.Scenes[0].Messages[0].EndTime = &end
+		if _, _, err := st.SetScript("p/e", script, true); err != nil {
+			t.Fatalf("SetScript: %v", err)
+		}
+	}
+	got, err := st.GetScript("p/e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.StageMode != "strip" || got.StripWallpaper != "midnight-wave" ||
+		got.ShowLyricsInStrip == nil || !*got.ShowLyricsInStrip {
+		t.Fatalf("strip fields lost: %+v", got)
+	}
+	if got.LyricPosition == nil || got.LyricPosition.X != 40 {
+		t.Fatalf("lyricPosition lost: %+v", got.LyricPosition)
+	}
+	m := got.Scenes[0].Messages[0]
+	if m.Motion != "pan-scan" || m.EndTime == nil || *m.EndTime != 2.5 {
+		t.Fatalf("message strip fields lost: %+v", m)
+	}
+}

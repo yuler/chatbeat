@@ -235,6 +235,10 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.handleMemes(w, r) {
+		return
+	}
+
 	// GET / POST /api/projects
 	if urlPath == "/api/projects" {
 		switch method {
